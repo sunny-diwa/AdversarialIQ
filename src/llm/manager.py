@@ -714,15 +714,17 @@ class LLMManager:
 
             elif provider == "ollama":
                 url = ollama_url.rstrip("/")
-                mod = model or "qwen3.5:4b"
+                mod = model or "fingpt:8b"
                 msg_list = cls._build_openai_messages(system_prompt, prompt, messages)
+                is_thinking_model = any(k in mod.lower() for k in ("qwen", "r1", "deepseek"))
                 payload = {
                     "model": mod,
                     "messages": msg_list,
-                    "think": True,
                     "stream": False,
                     "options": {"temperature": temperature, "num_predict": max(1500, max_tokens * 3)}
                 }
+                if is_thinking_model:
+                    payload["think"] = True
                 res = requests.post(f"{url}/api/chat", json=payload, timeout=90)
                 latency = int((time.time() - start_t) * 1000)
                 if res.status_code == 200:
