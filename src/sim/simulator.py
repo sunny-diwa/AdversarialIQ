@@ -375,6 +375,37 @@ class AgenticTradingSimulator:
                     logger.info(f"  [{cp_dt.strftime('%H:%M')} BLOCKED] {act} {sym} | Friday weekend closeout rule: No new positions permitted after 15:00 on Friday.")
                     act = "HOLD"
 
+                # Quantitative Risk Guardrails (FinRL & FinRobot Volatility & Overextension Vetoes)
+                tech = dossier.get("technicals", {})
+                vwap_val = tech.get("vwap", fill_price)
+                rsi_val = float(tech.get("rsi", 50.0))
+                macd_hist = float(tech.get("macd_hist", 0.0))
+
+                if act == "BUY" and sym not in self.broker.positions:
+                    if rsi_val >= 75.0:
+                        logger.warning(
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] BUY {sym} | OVERBOUGHT EXHAUSTION VETO: 1h RSI={rsi_val:.1f} (>=75.0). "
+                            f"Buying into parabolic exhaustion forbidden; preserving capital."
+                        )
+                        act = "HOLD"
+                    elif fill_price < vwap_val * 0.995 and macd_hist < 0:
+                        logger.warning(
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] BUY {sym} | FALLING KNIFE VETO: Price=${fill_price:.2f} is below VWAP (${vwap_val:.2f}) "
+                            f"with negative MACD ({macd_hist:+.2f}). Catching falling knives into institutional distribution forbidden."
+                        )
+                        act = "HOLD"
+                elif act == "SHORT" and sym not in self.broker.positions:
+                    if rsi_val <= 25.0:
+                        logger.warning(
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] SHORT {sym} | OVERSOLD BOUNCE VETO: 1h RSI={rsi_val:.1f} (<=25.0). Shorting into extreme oversold forbidden."
+                        )
+                        act = "HOLD"
+                    elif fill_price > vwap_val * 1.005 and macd_hist > 0:
+                        logger.warning(
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] SHORT {sym} | UPTREND BREAKOUT VETO: Price=${fill_price:.2f} is holding above VWAP (${vwap_val:.2f}) with positive MACD ({macd_hist:+.2f}). Shorting into confirmed uptrend forbidden."
+                        )
+                        act = "HOLD"
+
                 exec_res = self.broker.execute_decision(
                     sym=sym,
                     action=act,

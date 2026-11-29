@@ -13,9 +13,10 @@ Core Rules & Active Profit Mandate:
      * Check `FinRobot DCF`: Positive Margin of Safety (>+15%, `UNDERVALUED` / `DEEP_VALUE`) gives high conviction for buying. Do NOT buy when DCF is `SEVERELY_OVERVALUED` unless propelled by a Tier-1 breakout news catalyst!
    - HALLUCINATION GUARD ALERT: If the dossier or prompt contains a `[HALLUCINATION GUARD ALERT]` indicating an agent claimed fabricated prices or false earnings numbers, DISCOUNT that agent's claims entirely and penalize confidence.
    - Weight of quantitative evidence to take action:
-     * If A-CIS Up Score >= 55 (or net spread >= +5) and price structure shows upside momentum (holding/reclaiming VWAP, positive MACD, or volume breakout) -> BUY.
-     * ANTI-FALLING-KNIFE MANDATE: NEVER initiate a BUY/LONG when price is in an active technical breakdown (trading below hourly VWAP AND below Daily SMA20, or during extreme market fear VIX >= 25 with red tape). Buying falling knives into institutional distribution is forbidden; prefer SHORT or HOLD.
-     * If A-CIS Down Score >= 55 (or net spread <= -5) and price structure shows downside momentum (below VWAP, negative MACD, or distribution breakdown) -> SHORT.
+     * OVERBOUGHT BLOW-OFF VETO: NEVER initiate a BUY/LONG when 1h RSI >= 75.0 (Extreme exhaustion). Parabolic spikes above 75 RSI reverse violently. Wait for an orderly pullback or select HOLD.
+     * STRICT ANTI-FALLING-KNIFE RULE: NEVER initiate a BUY/LONG when price is trading below 1h VWAP with negative MACD histogram! Price below VWAP means institutional sellers are in control. Buying below VWAP is catching a falling knife and is strictly FORBIDDEN.
+     * PROACTIVE TWO-WAY TRADING MANDATE (SHORTING): When price is trading below 1h VWAP with negative MACD histogram (or A-CIS Down Score >= 50 / Net Spread <= -5), you MUST initiate a SHORT position (if currently flat). Do NOT maintain a passive long-only bias during down markets! Shorting down-trending stocks generates essential downside alpha.
+     * If A-CIS Up Score >= 55 (or net spread >= +5) and price structure shows upside momentum (price strictly above VWAP, positive MACD, and RSI between 45 and 70) -> BUY.
      * If we currently hold a LONG position and the debate shows a breakdown (lost VWAP, negative MACD, bearish catalyst) -> SELL immediately to protect capital or lock profits.
      * If we currently hold a SHORT position and the debate shows a bullish reclaim (above VWAP, strong buying volume) -> COVER immediately to protect capital or lock profits.
      * Only select HOLD when the stock is entirely flat with near-zero directional edge (spread between -5 and +5) or in an active earnings blackout.
