@@ -166,12 +166,12 @@ class SimulationBroker:
 
                     # If not stopped out, ratchet trailing stop forward for subsequent price action
                     gain_pct = (b_high - entry) / entry if entry > 0 else 0.0
-                    if gain_pct >= 0.045:  # +4.5% profit reached: lock in at least +2.5%
-                        trail_stop = round(entry * 1.025, 2)
+                    if gain_pct >= 0.022:  # +2.2% profit reached: lock in at least +1.5% profit
+                        trail_stop = round(entry * 1.015, 2)
                         if sl is None or trail_stop > sl:
                             sl = trail_stop
                             pos["stop_loss"] = sl
-                    elif gain_pct >= 0.022:  # +2.2% profit reached: move to breakeven + slippage buffer
+                    elif gain_pct >= 0.010:  # +1.0% profit reached: move stop to breakeven + buffer
                         be_stop = round(entry * 1.002, 2)
                         if sl is None or be_stop > sl:
                             sl = be_stop
@@ -198,12 +198,12 @@ class SimulationBroker:
 
                     # If not stopped out, ratchet trailing stop forward for subsequent price action
                     gain_pct = (entry - b_low) / entry if entry > 0 else 0.0
-                    if gain_pct >= 0.045:  # +4.5% profit on short: lock in +2.5%
-                        trail_stop = round(entry * 0.975, 2)
+                    if gain_pct >= 0.022:  # +2.2% profit on short: lock in +1.5% profit
+                        trail_stop = round(entry * 0.985, 2)
                         if sl is None or trail_stop < sl:
                             sl = trail_stop
                             pos["stop_loss"] = sl
-                    elif gain_pct >= 0.022:  # +2.2% profit on short: move to breakeven
+                    elif gain_pct >= 0.010:  # +1.0% profit on short: move to breakeven
                         be_stop = round(entry * 0.998, 2)
                         if sl is None or be_stop < sl:
                             sl = be_stop
@@ -342,21 +342,21 @@ class SimulationBroker:
         if qty <= 0:
             return {"status": "VETOED", "symbol": sym, "action": act, "message": "Insufficient remaining ticker allocation or buying power."}
 
-        # Validate/enforce safe mathematical brackets with mandatory 2:1 Reward:Risk & max 3% risk cap
-        max_risk_pct = 0.030  # Max 3.0% risk per trade to prevent large drawdowns
-        safe_dist = max(round(atr_14 * 1.35, 2), round(fill_price * 0.018, 2))
+        # Validate/enforce safe mathematical brackets with achievable 1.5:1 Reward:Risk & 1.8% risk cap
+        max_risk_pct = 0.018  # Max 1.8% risk per trade to prevent large drawdowns
+        safe_dist = max(round(atr_14 * 0.85, 2), round(fill_price * 0.012, 2))
         max_dist = round(fill_price * max_risk_pct, 2)
         safe_dist = min(safe_dist, max_dist)
 
         if act == "BUY":
-            # Stop loss must be within 1.5% and 3.0% below fill price
-            if stop_loss and float(stop_loss) < fill_price * 0.992:
+            # Stop loss must be within 1.0% and 1.8% below fill price
+            if stop_loss and float(stop_loss) < fill_price * 0.995:
                 sl = max(round(float(stop_loss), 2), round(fill_price - max_dist, 2))
             else:
                 sl = round(fill_price - safe_dist, 2)
 
             risk_amt = fill_price - sl
-            min_tp = round(fill_price + risk_amt * 2.0, 2)  # Minimum 2:1 Reward:Risk
+            min_tp = round(fill_price + risk_amt * 1.5, 2)  # Achievable 1.5:1 intraday target
             if take_profit and float(take_profit) >= min_tp:
                 tp = round(float(take_profit), 2)
             else:
@@ -402,14 +402,14 @@ class SimulationBroker:
             return {"status": "FILLED", **rec}
 
         elif act == "SHORT":
-            # Stop loss must be within 1.5% and 3.0% above fill price
-            if stop_loss and float(stop_loss) > fill_price * 1.008:
+            # Stop loss must be within 1.0% and 1.8% above fill price
+            if stop_loss and float(stop_loss) > fill_price * 1.005:
                 sl = min(round(float(stop_loss), 2), round(fill_price + max_dist, 2))
             else:
                 sl = round(fill_price + safe_dist, 2)
 
             risk_amt = sl - fill_price
-            min_tp = round(fill_price - risk_amt * 2.0, 2)  # Minimum 2:1 Reward:Risk
+            min_tp = round(fill_price - risk_amt * 1.5, 2)  # Achievable 1.5:1 intraday target
             if take_profit and float(take_profit) <= min_tp:
                 tp = round(float(take_profit), 2)
             else:

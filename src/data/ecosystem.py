@@ -1318,22 +1318,22 @@ def calculate_ecosystem_catalyst_scores(
         mov_desc = "Muted ecosystem catalyst activity; stock trading in quiescent baseline range."
 
     # 8. Live Session Directional Prediction Scores (Up vs Down)
-    # Fundamentals & direct news catalysts account for 93% of directional bias; technicals/price account for 7% (3% technicals, 4% price)
+    # Balanced weighting: 60% fundamental catalysts & ecosystem news, 40% intraday price action, VWAP & momentum
     up_score = round(
-        0.58 * dir_bull +
-        0.19 * avg_cust_bull +
-        0.11 * avg_supp_bull +
+        0.35 * dir_bull +
+        0.12 * avg_cust_bull +
+        0.08 * avg_supp_bull +
         0.05 * avg_comp_bull +
-        0.04 * price_bull +
-        0.03 * tech_bull, 1
+        0.20 * price_bull +
+        0.20 * tech_bull, 1
     )
     down_score = round(
-        0.58 * dir_bear +
-        0.19 * avg_cust_bear +
-        0.11 * avg_supp_bear +
+        0.35 * dir_bear +
+        0.12 * avg_cust_bear +
+        0.08 * avg_supp_bear +
         0.05 * avg_comp_bear +
-        0.04 * price_bear +
-        0.03 * tech_bear, 1
+        0.20 * price_bear +
+        0.20 * tech_bear, 1
     )
 
     up_score = min(98.0, max(5.0, up_score))

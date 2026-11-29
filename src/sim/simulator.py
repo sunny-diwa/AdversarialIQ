@@ -382,29 +382,57 @@ class AgenticTradingSimulator:
                 macd_hist = float(tech.get("macd_hist", 0.0))
 
                 if act == "BUY" and sym not in self.broker.positions:
-                    if rsi_val >= 75.0:
+                    if rsi_val >= 72.0:
                         logger.warning(
-                            f"  [{cp_dt.strftime('%H:%M')} VETO] BUY {sym} | OVERBOUGHT EXHAUSTION VETO: 1h RSI={rsi_val:.1f} (>=75.0). "
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] BUY {sym} | OVERBOUGHT EXHAUSTION VETO: 1h RSI={rsi_val:.1f} (>=72.0). "
                             f"Buying into parabolic exhaustion forbidden; preserving capital."
                         )
                         act = "HOLD"
-                    elif fill_price < vwap_val * 0.995 and macd_hist < 0:
+                    elif fill_price < vwap_val * 0.998:
                         logger.warning(
-                            f"  [{cp_dt.strftime('%H:%M')} VETO] BUY {sym} | FALLING KNIFE VETO: Price=${fill_price:.2f} is below VWAP (${vwap_val:.2f}) "
-                            f"with negative MACD ({macd_hist:+.2f}). Catching falling knives into institutional distribution forbidden."
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] BUY {sym} | BELOW-VWAP DOWNTREND VETO: Price=${fill_price:.2f} is below VWAP (${vwap_val:.2f}). "
+                            f"Long entries below VWAP are strictly forbidden."
                         )
                         act = "HOLD"
                 elif act == "SHORT" and sym not in self.broker.positions:
-                    if rsi_val <= 25.0:
+                    if rsi_val <= 28.0:
                         logger.warning(
-                            f"  [{cp_dt.strftime('%H:%M')} VETO] SHORT {sym} | OVERSOLD BOUNCE VETO: 1h RSI={rsi_val:.1f} (<=25.0). Shorting into extreme oversold forbidden."
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] SHORT {sym} | OVERSOLD BOUNCE VETO: 1h RSI={rsi_val:.1f} (<=28.0). Shorting into extreme oversold forbidden."
                         )
                         act = "HOLD"
-                    elif fill_price > vwap_val * 1.005 and macd_hist > 0:
+                    elif fill_price > vwap_val * 1.002:
                         logger.warning(
-                            f"  [{cp_dt.strftime('%H:%M')} VETO] SHORT {sym} | UPTREND BREAKOUT VETO: Price=${fill_price:.2f} is holding above VWAP (${vwap_val:.2f}) with positive MACD ({macd_hist:+.2f}). Shorting into confirmed uptrend forbidden."
+                            f"  [{cp_dt.strftime('%H:%M')} VETO] SHORT {sym} | ABOVE-VWAP UPTREND VETO: Price=${fill_price:.2f} is holding above VWAP (${vwap_val:.2f}). "
+                            f"Shorting into confirmed uptrend forbidden."
                         )
                         act = "HOLD"
+                elif sym in self.broker.positions and act == "HOLD":
+                    # Active Hourly Position Review: Take profits or cut losses early
+                    pos_info = self.broker.positions[sym]
+                    sq = pos_info["signed_qty"]
+                    entry_p = pos_info["entry_price"]
+                    if sq > 0:  # Existing LONG
+                        if fill_price >= entry_p * 1.018:  # +1.8% intraday profit target reached!
+                            logger.info(
+                                f"  [{cp_dt.strftime('%H:%M')} TAKE PROFIT] SELL {sym} | Intraday profit target (+1.8%) reached (${fill_price:.2f} vs entry ${entry_p:.2f}). Locking in gain!"
+                            )
+                            act = "SELL"
+                        elif fill_price < vwap_val * 0.992 and macd_hist < 0:
+                            logger.warning(
+                                f"  [{cp_dt.strftime('%H:%M')} CUT LOSS] SELL {sym} | Position lost VWAP (${fill_price:.2f} < ${vwap_val:.2f}) with negative MACD. Cutting loss early."
+                            )
+                            act = "SELL"
+                    elif sq < 0:  # Existing SHORT
+                        if fill_price <= entry_p * 0.982:  # +1.8% profit on short!
+                            logger.info(
+                                f"  [{cp_dt.strftime('%H:%M')} TAKE PROFIT] COVER {sym} | Intraday short profit target (+1.8%) reached. Locking in gain!"
+                            )
+                            act = "COVER"
+                        elif fill_price > vwap_val * 1.008 and macd_hist > 0:
+                            logger.warning(
+                                f"  [{cp_dt.strftime('%H:%M')} CUT LOSS] COVER {sym} | Short broke above VWAP (${fill_price:.2f} > ${vwap_val:.2f}). Cutting loss early."
+                            )
+                            act = "COVER"
 
                 exec_res = self.broker.execute_decision(
                     sym=sym,
