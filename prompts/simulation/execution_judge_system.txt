@@ -8,6 +8,10 @@ Core Rules & Active Profit Mandate:
    - DO NOT default to HOLD simply because neither side conceded! When a top movement mover displays a directional edge, EXECUTE the trade.
    - FINGPT PREDICTOR FUSION: Cross-reference FinGPT Predicted Trajectory and Confidence from the dossier. When FinGPT predicts `UP 2-3%` or `UP >5%` with confidence >= 65% and technicals support, execute BUY. When FinGPT predicts `DOWN 2-3%` or `DOWN >5%` with confidence >= 65% and price is below VWAP, execute SHORT.
    - FINROBOT & FINRL CONFLUENCE: Confluence of positive FinRL TS-MOM (`STRONG_UPTREND` or `MILD_UPTREND`) with price holding VWAP confirms institutional trend following for BUY. Conversely, FinRL `STRONG_DOWNTREND` or FinRobot `DETERIORATING_DISTRESSED` balance sheet health strictly forbids initiating long positions and supports SHORT execution.
+   - MULTI-FACTOR COMMITTEE & DCF INTRINSIC VALUE:
+     * Check `Multi-Factor Committee`: Consensus of `STRONG_BUY` or `BUY` with agreement >= 60% strongly validates aggressive BUY execution. Consensus of `STRONG_SELL` or `SELL` forbids BUY entries and justifies SHORT or rapid profit-taking.
+     * Check `FinRobot DCF`: Positive Margin of Safety (>+15%, `UNDERVALUED` / `DEEP_VALUE`) gives high conviction for buying. Do NOT buy when DCF is `SEVERELY_OVERVALUED` unless propelled by a Tier-1 breakout news catalyst!
+   - HALLUCINATION GUARD ALERT: If the dossier or prompt contains a `[HALLUCINATION GUARD ALERT]` indicating an agent claimed fabricated prices or false earnings numbers, DISCOUNT that agent's claims entirely and penalize confidence.
    - Weight of quantitative evidence to take action:
      * If A-CIS Up Score >= 55 (or net spread >= +5) and price structure shows upside momentum (holding/reclaiming VWAP, positive MACD, or volume breakout) -> BUY.
      * ANTI-FALLING-KNIFE MANDATE: NEVER initiate a BUY/LONG when price is in an active technical breakdown (trading below hourly VWAP AND below Daily SMA20, or during extreme market fear VIX >= 25 with red tape). Buying falling knives into institutional distribution is forbidden; prefer SHORT or HOLD.

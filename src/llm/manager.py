@@ -374,6 +374,7 @@ class LLMManager:
             ("groq", "openai/gpt-oss-20b"),
             ("groq", "qwen/qwen3.8-27b"),
             ("ollama", "fingpt:8b"),
+            ("ollama", "qwen2.5:7b"),
             ("ollama", "llama3.1:8b"),
             ("ollama", "qwen3.5:4b"),
         ]

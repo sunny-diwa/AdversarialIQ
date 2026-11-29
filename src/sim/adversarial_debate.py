@@ -225,11 +225,18 @@ class AdversarialDebateEngine:
             e = d["earnings"]
             t = d["technicals"]
             ins = d["insider"]
+            fr = d.get("finrobot", {})
+            finrl = d.get("finrl", {})
+            dcf = d.get("dcf") or fr.get("dcf", {})
+            fr_lbl = fr.get("fundamental_verdict", "ADEQUATE")
+            dcf_posture = dcf.get("valuation_posture", "FAIRLY_VALUED") if dcf and dcf.get("valid") else "N/A"
+            tsmom_lbl = finrl.get("tsmom", {}).get("tsmom_label", "NEUTRAL")
+
             top_hl = n["articles"][0]["title"][:95] if n.get("articles") else "No fresh breaking headlines"
             digest_lines.append(
                 f"- {sym}: Price=${q['price']:.2f} (Prev=${q['prev_close']:.2f}, PreMktGap={q['premarket_gap_pct']:+.2f}%, 5d={t['prior_5d_pct']:+.2f}%) | "
                 f"SOD_Score(Up={sod.get('up_score',50)} vs Down={sod.get('down_score',50)}, GapImpulse={sod.get('movement_probability_score',50)}, {sod.get('dominant_bias')}) | "
-                f"DailyRSI={t['rsi_daily']:.1f} SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f} | "
+                f"DailyRSI={t['rsi_daily']:.1f} SMA20=${t['sma20']:.2f} | FinRobot={fr_lbl} DCF={dcf_posture} TS-MOM={tsmom_lbl} | "
                 f"Earnings={e['blackout_status']} | Insider={ins.get('cluster_verdict')} | NewsSent={n['overall_sentiment']['label']}({n['overall_sentiment']['score']:+.2f}) \"{top_hl}\""
             )
 
@@ -293,10 +300,17 @@ class AdversarialDebateEngine:
             q = d["quote"]
             sc = d["catalyst_scores"]
             n = d["news"]
+            fr = d.get("finrobot", {})
+            finrl = d.get("finrl", {})
+            dcf = d.get("dcf") or fr.get("dcf", {})
+            fr_lbl = fr.get("fundamental_verdict", "ADEQUATE")
+            dcf_posture = dcf.get("valuation_posture", "FAIRLY_VALUED") if dcf and dcf.get("valid") else "N/A"
+            tsmom_lbl = finrl.get("tsmom", {}).get("tsmom_label", "NEUTRAL")
+
             rows.append(
-                f"- {sym}: Price=${q['price']:.2f} (Day={q['pct_change']:+.2f}%, 1h={t['ret_1h_pct']:+.2f}%, 3h={t['ret_3h_pct']:+.2f}%) | "
+                f"- {sym}: Price=${q['price']:.2f} (Day={q['pct_change']:+.2f}%, 1h={t['ret_1h_pct']:+.2f}%) | "
                 f"RSI1h={t['rsi']:.1f} MACD_Hist={t['macd_hist']:+.2f} VWAP=${t['vwap']:.2f}({'ABV' if t['above_vwap'] else 'BLW'}) | "
-                f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f} 1hVol={t['vol_ratio_intraday']:.2f}x | "
+                f"SMA20=${t['sma20']:.2f} 1hVol={t['vol_ratio_intraday']:.2f}x | FinRobot={fr_lbl} DCF={dcf_posture} TS-MOM={tsmom_lbl} | "
                 f"A-CIS(Up={sc.get('up_score',50)}/Dn={sc.get('down_score',50)} Spread={sc.get('net_directional_spread',0):+.1f} Mov={sc.get('movement_probability_score',50)}) | "
                 f"News={n['overall_sentiment']['label']}({n['overall_sentiment']['score']:+.2f})"
             )
@@ -588,6 +602,18 @@ class AdversarialDebateEngine:
             f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}{fingpt_line}{fr_tag}{tsmom_tag}{dcf_tag}{comm_tag}"
         )
 
+        # Multi-Agent Hallucination Guard (FinGPT MultiAgentsRAG Grounding Verification)
+        guard_violations = []
+        is_grounded = True
+        try:
+            from src.sim.hallucination_guard import FinGPTHallucinationGuard
+            is_grounded, guard_violations = FinGPTHallucinationGuard.verify_argument(transcript_text, dossier)
+            if not is_grounded:
+                score_summary += f" | [HALLUCINATION GUARD ALERT]: {'; '.join(guard_violations[:2])}"
+                logger.warning(f"Hallucination Guard flagged debate claims for {sym}: {guard_violations}")
+        except Exception as e:
+            logger.debug(f"Hallucination Guard check notice: {e}")
+
         # Agent 3: Execution Portfolio Manager Decision
         exec_sys = load_prompt("simulation/execution_judge_system.txt", symbol=sym, price=f"{price:.2f}")
         exec_usr = load_prompt(
@@ -656,6 +682,10 @@ class AdversarialDebateEngine:
             "debate_outcome": debate_outcome,
             "transcript": transcript,
             "decision": exec_json,
+            "hallucination_guard": {
+                "is_grounded": is_grounded,
+                "violations": guard_violations
+            },
             "judge_raw": r_exec["response"] if "r_exec" in locals() and r_exec else "safe_hold_fallback",
             "judge_model": judge_model_used
         }
