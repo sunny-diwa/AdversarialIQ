@@ -142,13 +142,32 @@ def format_dossier_block(dossier: Dict[str, Any], session_mode: str = "INTRADAY_
             f"  * Synthesis: {summary}"
         )
 
+    finrobot = dossier.get("finrobot", {})
+    finrl = dossier.get("finrl", {})
+    fr_health = finrobot.get("finrobot_health_score", 50.0)
+    fr_verdict = finrobot.get("fundamental_verdict", "ADEQUATE")
+    fr_roe = finrobot.get("dupont_roe_pct", "N/A")
+    fr_cr = finrobot.get("solvency", {}).get("current_ratio", "N/A")
+    fr_de = finrobot.get("solvency", {}).get("debt_to_equity_pct", "N/A")
+
+    tsmom = finrl.get("tsmom", {})
+    tsmom_sig = tsmom.get("tsmom_signal", 0.0)
+    tsmom_lbl = tsmom.get("tsmom_label", "NEUTRAL")
+    gics_bucket = finrl.get("gics_bucket", "growth_tech")
+
+    finrobot_rl_line = (
+        f"\n[FINROBOT & FINRL QUANT SUITE]:\n"
+        f"  * FinRobot Fundamental Health: {fr_health}/100 ({fr_verdict}) | DuPont ROE: {fr_roe}% | Liquidity(CR): {fr_cr} | Debt/Equity: {fr_de}%\n"
+        f"  * FinRL TS-MOM Vol-Scaled Trend: {tsmom_sig} ({tsmom_lbl}) | GICS Bucket: {gics_bucket.upper()}"
+    )
+
     return f"""[PRICE & SESSION]: Price=${price:.2f} | PrevClose=${q.get('prev_close',price):.2f} | DayChg={q.get('pct_change',0):+.2f}% | PreMktGap={q.get('premarket_gap_pct',0):+.2f}% | 1hChg={t.get('ret_1h_pct',0):+.2f}% | 3hChg={t.get('ret_3h_pct',0):+.2f}% | 5dPrior={t.get('prior_5d_pct',0):+.2f}
 [HOURLY TECHNICALS]: RSI1h={t.get('rsi',50):.1f} (DailyRSI={t.get('rsi_daily',50):.1f}) | MACD={t.get('macd',0):.2f} vs Sig={t.get('macd_signal',0):.2f} (Hist={t.get('macd_hist',0):+.2f}) | VWAP=${t.get('vwap',price):.2f} ({'ABOVE' if t.get('above_vwap') else 'BELOW'}) | SMA20=${t.get('sma20',price):.2f} SMA50=${t.get('sma50',price):.2f} SMA200=${t.get('sma200',price):.2f} | BB=[${t.get('bb_lower',price):.2f}, ${t.get('bb_upper',price):.2f}] | StochK={t.get('stoch_k',50):.1f} | DailyATR=${t.get('atr',2):.2f} (1hATR=${t.get('atr_1h',1):.2f}) | 1hVolRatio={t.get('vol_ratio_intraday',1.0):.2f}x
 [CALCULATED A-CIS SCORES]: LiveUp={sc.get('up_score',50)} vs LiveDown={sc.get('down_score',50)} (Spread={sc.get('net_directional_spread',0):+.1f}, Bias={sc.get('dominant_bias')}) | MovProb={sc.get('movement_probability_score',50)}/100 | TechScorecard(Trend={tsc.get('trend_score',50)}, Mom={tsc.get('momentum_score',50)}, Composite={tsc.get('composite_bias','NEUTRAL')}) | StartOfDay(Up={sod.get('up_score',50)} vs Down={sod.get('down_score',50)}, Gap={sod.get('open_gap_pct',0):+.2f}%)
 [4D ECOSYSTEM]: Suppliers=[{sup_str}] | Customers=[{cus_str}] | Competitors=[{cmp_str}]
 [FUNDAMENTALS & MACRO]: Macro={m.get('summary')} | Earnings={e.get('blackout_status')} ({e.get('reason')}) | InsiderForm4={ins.get('cluster_verdict')} (Buys={ins.get('recent_buys_count',0)}/Sells={ins.get('recent_sells_count',0)}) | SEC MD&A: {mda_snip} | Risks: {risk_snip}
 [REAL FINNHUB NEWS <= {dossier.get('as_of')}]: Overall={n.get('overall_sentiment',{}).get('label','NEUTRAL')} ({n.get('overall_sentiment',{}).get('score',0):+.2f})
-{news_lines}{fingpt_lines}"""
+{news_lines}{fingpt_lines}{finrobot_rl_line}"""
 
 
 class AdversarialDebateEngine:
@@ -531,10 +550,16 @@ class AdversarialDebateEngine:
         fingpt_line = ""
         if fingpt:
             fingpt_line = f" | FinGPT={fingpt.get('predicted_bin','NEUTRAL')} (Conf={fingpt.get('confidence',50)}%)"
+
+        finrobot = dossier.get("finrobot", {})
+        finrl = dossier.get("finrl", {})
+        fr_tag = f" | FinRobot={finrobot.get('fundamental_verdict', 'ADEQUATE')}" if finrobot else ""
+        tsmom_tag = f" | FinRL_TSMOM={finrl.get('tsmom', {}).get('tsmom_label', 'NEUTRAL')}" if finrl else ""
+
         score_summary = (
             f"A-CIS Up={sc.get('up_score',50)} vs Down={sc.get('down_score',50)} (Spread={sc.get('net_directional_spread',0):+.1f}, {sc.get('dominant_bias')}) | "
             f"MovProb={sc.get('movement_probability_score',50)} | RSI1h={t['rsi']:.1f} VWAP=${t['vwap']:.2f}({'ABOVE' if t['above_vwap'] else 'BELOW'}) MACD_Hist={t['macd_hist']:+.2f} | "
-            f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}{fingpt_line}"
+            f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}{fingpt_line}{fr_tag}{tsmom_tag}"
         )
 
         # Agent 3: Execution Portfolio Manager Decision

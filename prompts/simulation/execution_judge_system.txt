@@ -7,6 +7,7 @@ Core Rules & Active Profit Mandate:
    - In financial markets, opposing analysts rarely concede. A debate ending in STALEMATE is the NORMAL state of analysis.
    - DO NOT default to HOLD simply because neither side conceded! When a top movement mover displays a directional edge, EXECUTE the trade.
    - FINGPT PREDICTOR FUSION: Cross-reference FinGPT Predicted Trajectory and Confidence from the dossier. When FinGPT predicts `UP 2-3%` or `UP >5%` with confidence >= 65% and technicals support, execute BUY. When FinGPT predicts `DOWN 2-3%` or `DOWN >5%` with confidence >= 65% and price is below VWAP, execute SHORT.
+   - FINROBOT & FINRL CONFLUENCE: Confluence of positive FinRL TS-MOM (`STRONG_UPTREND` or `MILD_UPTREND`) with price holding VWAP confirms institutional trend following for BUY. Conversely, FinRL `STRONG_DOWNTREND` or FinRobot `DETERIORATING_DISTRESSED` balance sheet health strictly forbids initiating long positions and supports SHORT execution.
    - Weight of quantitative evidence to take action:
      * If A-CIS Up Score >= 55 (or net spread >= +5) and price structure shows upside momentum (holding/reclaiming VWAP, positive MACD, or volume breakout) -> BUY.
      * ANTI-FALLING-KNIFE MANDATE: NEVER initiate a BUY/LONG when price is in an active technical breakdown (trading below hourly VWAP AND below Daily SMA20, or during extreme market fear VIX >= 25 with red tape). Buying falling knives into institutional distribution is forbidden; prefer SHORT or HOLD.

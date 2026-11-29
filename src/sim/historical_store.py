@@ -1042,6 +1042,28 @@ class HistoricalMarketStore:
             as_of_label=as_of_dt.strftime("%Y-%m-%d %H:%M %Z")
         )
 
+        # FinRobot & FinRL Tools Integration
+        finrobot_data = {}
+        finrl_data = {}
+        try:
+            from src.tools.finrobot_tools import calculate_finrobot_fundamental_health
+            from src.tools.finrl_tools import calculate_tsmom_signal, get_gics_bucket
+            
+            sec_info = sec.get("financials", {}) if isinstance(sec, dict) else {}
+            finrobot_data = calculate_finrobot_fundamental_health(sec_info)
+            
+            bars_df = self.intraday_by_sym.get(sym)
+            if bars_df is not None and not bars_df.empty:
+                recent_closes = bars_df[bars_df.index <= as_of_dt]["close"].tail(20).tolist()
+            else:
+                recent_closes = [quote.get("price", 100.0)]
+            finrl_data = {
+                "tsmom": calculate_tsmom_signal(recent_closes),
+                "gics_bucket": get_gics_bucket(ecosystem.get("sector", "Technology"))
+            }
+        except Exception as e:
+            logger.debug(f"FinRobot/FinRL dossier computation notice: {e}")
+
         return {
             "symbol": sym,
             "company_name": ecosystem.get("company_name", sym),
@@ -1056,5 +1078,7 @@ class HistoricalMarketStore:
             "sec": sec,
             "insider": insider,
             "ecosystem": ecosystem,
-            "catalyst_scores": ecosystem.get("catalyst_scores", {})
+            "catalyst_scores": ecosystem.get("catalyst_scores", {}),
+            "finrobot": finrobot_data,
+            "finrl": finrl_data
         }
