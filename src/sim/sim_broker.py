@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import pandas as pd
 
+from src.tools.finrl_tools import compute_institutional_performance
+
 logger = logging.getLogger("SimBroker")
 
 
@@ -477,6 +479,12 @@ class SimulationBroker:
             if dd > max_dd:
                 max_dd = dd
 
+        # Compute FinRL institutional performance analytics
+        eq_series = [self.initial_capital] + [pt["equity"] for pt in self.equity_curve]
+        if not self.equity_curve or abs(eq_series[-1] - final_eq) > 0.01:
+            eq_series.append(final_eq)
+        finrl_perf = compute_institutional_performance(eq_series)
+
         long_closed = [t for t in self.closed_trades if t.get("side") == "LONG"]
         short_closed = [t for t in self.closed_trades if t.get("side") == "SHORT"]
 
@@ -494,6 +502,10 @@ class SimulationBroker:
             "win_rate_pct": win_rate,
             "profit_factor": profit_factor,
             "max_drawdown_pct": round(max_dd, 2),
+            "sharpe_ratio": finrl_perf.get("sharpe_ratio", 0.0),
+            "sortino_ratio": finrl_perf.get("sortino_ratio", 0.0),
+            "calmar_ratio": finrl_perf.get("calmar_ratio", 0.0),
+            "annual_volatility_pct": finrl_perf.get("annual_volatility_pct", 0.0),
             "long_trades_closed": len(long_closed),
             "long_pnl": round(sum(t["realized_pnl"] for t in long_closed), 2),
             "short_trades_closed": len(short_closed),

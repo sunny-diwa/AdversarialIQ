@@ -81,6 +81,17 @@ def main():
     print(f"Average Score: {multi_sent['average_sentiment_score']:+.2f} ({multi_sent['average_sentiment_label'].upper()})")
     print(f"Source Alignment: {multi_sent['source_alignment'].upper()} (Risk Sizing Multiplier: {multi_sent['risk_adjustment']:.2f}x)\n")
 
+    # 2b. FinRobot & FinRL Institutional Quant Suite
+    finrobot = dossier.get("finrobot", {})
+    finrl = dossier.get("finrl", {})
+    dcf = dossier.get("dcf") or finrobot.get("dcf", {})
+    print(f"🔬 [FINROBOT & FINRL QUANT SUITE]")
+    print(f"FinRobot Health Score: {finrobot.get('finrobot_health_score', 'N/A')}/100 ({finrobot.get('fundamental_verdict', 'N/A')}) | DuPont ROE: {finrobot.get('dupont_roe_pct', 'N/A')}%")
+    if dcf and dcf.get("valid"):
+        print(f"FinRobot 2-Stage DCF: Fair Value ${dcf.get('fair_value', 0):.2f} (Margin of Safety: {dcf.get('margin_of_safety_pct', 0):+.1f}%, Posture: {dcf.get('valuation_posture', 'N/A')})")
+    tsmom = finrl.get("tsmom", {})
+    print(f"FinRL TS-MOM Momentum: {tsmom.get('tsmom_signal', 0.0)} ({tsmom.get('tsmom_label', 'NEUTRAL')}) | GICS Bucket: {finrl.get('gics_bucket', 'growth_tech').upper()}\n")
+
     # 3. FinGPT Forecaster
     print(f"🔮 [RUNNING FINGPT FORECASTER AGENT...]")
     forecaster = FinGPTForecaster(preferred_provider=args.provider, preferred_model=args.model)
@@ -96,6 +107,15 @@ def main():
     for r in forecast.get("potential_concerns", []):
         print(f"  - {r}")
     print(f"Summary Rationale: {forecast.get('summary_rationale', '')}\n")
+
+    # 3b. Multi-Factor Investment Committee
+    from src.agents.multi_factor_committee import build_committee_summary
+    committee = build_committee_summary(sym, dossier)
+    print(f"👥 [MULTI-FACTOR INVESTMENT COMMITTEE]")
+    print(f"Consensus: {committee.get('consensus')} | Score: {committee.get('weighted_score'):+.2f} | Member Agreement: {committee.get('confidence_pct')}%")
+    for m in committee.get("members", []):
+        print(f"  • {m['member']}: {m['signal']} (score={m['score']:+.2f})")
+    print()
 
     # 4. Adversarial Debate & Fact Check
     if args.debate:

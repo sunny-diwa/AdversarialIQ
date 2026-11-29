@@ -155,10 +155,22 @@ def format_dossier_block(dossier: Dict[str, Any], session_mode: str = "INTRADAY_
     tsmom_lbl = tsmom.get("tsmom_label", "NEUTRAL")
     gics_bucket = finrl.get("gics_bucket", "growth_tech")
 
+    dcf = dossier.get("dcf") or finrobot.get("dcf", {})
+    dcf_line = ""
+    if dcf and dcf.get("valid"):
+        dcf_line = f"\n  * FinRobot 2-Stage DCF: FairValue=${dcf.get('fair_value',0):.2f} (Margin of Safety: {dcf.get('margin_of_safety_pct',0):+.1f}%, Posture: {dcf.get('valuation_posture','FAIRLY_VALUED')})"
+
+    committee = dossier.get("committee_summary", {})
+    comm_line = ""
+    if committee:
+        comm_line = f"\n  * Multi-Factor Committee: Score={committee.get('weighted_score',0):+.2f} → {committee.get('consensus','NEUTRAL')} (Agreement: {committee.get('confidence_pct',50)}%)"
+
     finrobot_rl_line = (
         f"\n[FINROBOT & FINRL QUANT SUITE]:\n"
-        f"  * FinRobot Fundamental Health: {fr_health}/100 ({fr_verdict}) | DuPont ROE: {fr_roe}% | Liquidity(CR): {fr_cr} | Debt/Equity: {fr_de}%\n"
+        f"  * FinRobot Fundamental Health: {fr_health}/100 ({fr_verdict}) | DuPont ROE: {fr_roe}% | Liquidity(CR): {fr_cr} | Debt/Equity: {fr_de}%"
+        f"{dcf_line}\n"
         f"  * FinRL TS-MOM Vol-Scaled Trend: {tsmom_sig} ({tsmom_lbl}) | GICS Bucket: {gics_bucket.upper()}"
+        f"{comm_line}"
     )
 
     return f"""[PRICE & SESSION]: Price=${price:.2f} | PrevClose=${q.get('prev_close',price):.2f} | DayChg={q.get('pct_change',0):+.2f}% | PreMktGap={q.get('premarket_gap_pct',0):+.2f}% | 1hChg={t.get('ret_1h_pct',0):+.2f}% | 3hChg={t.get('ret_3h_pct',0):+.2f}% | 5dPrior={t.get('prior_5d_pct',0):+.2f}
@@ -363,6 +375,14 @@ class AdversarialDebateEngine:
             except Exception as e:
                 logger.warning(f"FinGPT enrichment notice for {sym}: {e}")
 
+        # Multi-Factor Investment Committee Enrichment (FinRobot + FinRL + FinGPT consensus)
+        if "committee_summary" not in dossier:
+            try:
+                from src.agents.multi_factor_committee import build_committee_summary
+                dossier["committee_summary"] = build_committee_summary(sym, dossier)
+            except Exception as e:
+                logger.debug(f"Multi-Factor Committee enrichment notice for {sym}: {e}")
+
         dossier_block = format_dossier_block(dossier, session_mode=session_mode)
 
         bull_sys = load_prompt("simulation/bull_debate_system.txt", symbol=sym, company_name=comp)
@@ -555,11 +575,17 @@ class AdversarialDebateEngine:
         finrl = dossier.get("finrl", {})
         fr_tag = f" | FinRobot={finrobot.get('fundamental_verdict', 'ADEQUATE')}" if finrobot else ""
         tsmom_tag = f" | FinRL_TSMOM={finrl.get('tsmom', {}).get('tsmom_label', 'NEUTRAL')}" if finrl else ""
+        
+        comm = dossier.get("committee_summary", {})
+        comm_tag = f" | MultiFactorCommittee={comm.get('consensus', 'NEUTRAL')}(Score={comm.get('weighted_score', 0):+.2f})" if comm else ""
+        
+        dcf = dossier.get("dcf") or finrobot.get("dcf", {})
+        dcf_tag = f" | DCF={dcf.get('valuation_posture', 'FAIRLY_VALUED')}(MOS={dcf.get('margin_of_safety_pct', 0):+.1f}%)" if dcf and dcf.get("valid") else ""
 
         score_summary = (
             f"A-CIS Up={sc.get('up_score',50)} vs Down={sc.get('down_score',50)} (Spread={sc.get('net_directional_spread',0):+.1f}, {sc.get('dominant_bias')}) | "
             f"MovProb={sc.get('movement_probability_score',50)} | RSI1h={t['rsi']:.1f} VWAP=${t['vwap']:.2f}({'ABOVE' if t['above_vwap'] else 'BELOW'}) MACD_Hist={t['macd_hist']:+.2f} | "
-            f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}{fingpt_line}{fr_tag}{tsmom_tag}"
+            f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}{fingpt_line}{fr_tag}{tsmom_tag}{dcf_tag}{comm_tag}"
         )
 
         # Agent 3: Execution Portfolio Manager Decision

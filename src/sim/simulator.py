@@ -22,6 +22,7 @@ from src.sim.adversarial_debate import AdversarialDebateEngine
 from src.sim.historical_store import HistoricalMarketStore, NY_TZ
 from src.sim.sim_broker import SimulationBroker
 from src.sim.sim_memory import SimulationMemory
+from src.tools.finrl_tools import compute_institutional_performance
 
 logger = logging.getLogger("AgenticSimulator")
 
@@ -205,6 +206,24 @@ class AgenticTradingSimulator:
             s: self.store.build_point_in_time_dossier(s, premarket_dt, is_premarket=True)
             for s in active_symbols
         }
+
+        # FinRL ML Momentum & GICS Sector Rotation Ranking across active universe
+        try:
+            from src.tools.finrl_ml_selection import rank_stocks_by_momentum_score, assign_sector_allocation_weights
+            finrl_ranked = rank_stocks_by_momentum_score(premarket_dossiers, macro_open, top_n=len(active_symbols))
+            finrl_allocated = assign_sector_allocation_weights(finrl_ranked)
+            sector_table = "\n".join([
+                f"| {i+1} | **{r['symbol']}** | `{r['composite_score']:+.2f}` | `{r.get('tsmom_label','?')}` | `{r.get('bucket','?')}` | `{r.get('allocation_weight',0):.1%}` |"
+                for i, r in enumerate(finrl_allocated[:8])
+            ])
+            self._append_day_transcript(
+                d_str,
+                f"### 📈 FinRL ML Stock Selection & GICS Sector Rotation\n"
+                f"| Rank | Symbol | Composite Score | TS-MOM | GICS Bucket | FinRL Alloc Weight |\n|:---:|:---|:---:|:---:|:---:|:---:|\n{sector_table}\n\n---"
+            )
+        except Exception as e:
+            logger.debug(f"FinRL ML selection notice: {e}")
+
         pm_parsed, pm_raw = self.debate_engine.run_premarket_all_stocks(
             trade_date=d_str,
             macro_summary=macro_open["summary"],
@@ -508,15 +527,20 @@ class AgenticTradingSimulator:
             symbol_notes_bear=eod_parsed.get("symbol_notes_bear", {})
         )
 
+        # Institutional metrics via FinRL
+        eq_curve = [self.broker.initial_capital] + [pt["equity"] for pt in self.broker.equity_curve]
+        finrl_eod = compute_institutional_performance(eq_curve)
+
         self._append_day_transcript(
             d_str,
             f"## 🌙 16:05 EST End-of-Day Reflection & Memory Consolidation\n"
             f"- **End Equity:** `${end_equity:,.2f}` (**Daily PnL:** `${daily_pnl:+.2f}` / `{daily_pnl_pct:+.2f}%` vs SPY `{spy_daily_pct:+.2f}%`)\n"
+            f"- **FinRL Institutional Metrics:** Sharpe: `{finrl_eod.get('sharpe_ratio', 0.0):.2f}` | Sortino: `{finrl_eod.get('sortino_ratio', 0.0):.2f}` | MaxDD: `{finrl_eod.get('max_drawdown_pct', 0.0):.2f}%` | AnnVol: `{finrl_eod.get('annual_volatility_pct', 0.0):.1f}%`\n"
             f"- **Key Day Lesson:** {eod_parsed.get('key_day_lesson')}\n"
             f"- **Bull New Lessons:** {eod_parsed.get('bull_lessons')}\n"
             f"- **Bear New Lessons:** {eod_parsed.get('bear_lessons')}\n"
             f"- **Executor New Lessons:** {eod_parsed.get('executor_lessons')}\n"
         )
         logger.info(
-            f"<<< END OF DAY {d_str}: Equity=${end_equity:,.2f} ({daily_pnl_pct:+.2f}% vs SPY {spy_daily_pct:+.2f}%) | Lesson: {eod_parsed.get('key_day_lesson','')[:90]}"
+            f"<<< END OF DAY {d_str}: Equity=${end_equity:,.2f} ({daily_pnl_pct:+.2f}% vs SPY {spy_daily_pct:+.2f}%) | Sharpe: {finrl_eod.get('sharpe_ratio', 0.0):.2f} | Lesson: {eod_parsed.get('key_day_lesson','')[:80]}"
         )

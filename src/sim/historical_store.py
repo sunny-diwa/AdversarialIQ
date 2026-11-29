@@ -1045,12 +1045,17 @@ class HistoricalMarketStore:
         # FinRobot & FinRL Tools Integration
         finrobot_data = {}
         finrl_data = {}
+        dcf_data = {}
         try:
             from src.tools.finrobot_tools import calculate_finrobot_fundamental_health
             from src.tools.finrl_tools import calculate_tsmom_signal, get_gics_bucket
+            from src.tools.finrobot_dcf import estimate_dcf_from_fundamentals
             
             sec_info = sec.get("financials", {}) if isinstance(sec, dict) else {}
             finrobot_data = calculate_finrobot_fundamental_health(sec_info)
+            curr_px = quote.get("price", 100.0)
+            dcf_data = estimate_dcf_from_fundamentals(sec_info, current_price=curr_px)
+            finrobot_data["dcf"] = dcf_data
             
             bars_df = self.intraday_by_sym.get(sym)
             if bars_df is not None and not bars_df.empty:
@@ -1080,5 +1085,6 @@ class HistoricalMarketStore:
             "ecosystem": ecosystem,
             "catalyst_scores": ecosystem.get("catalyst_scores", {}),
             "finrobot": finrobot_data,
-            "finrl": finrl_data
+            "finrl": finrl_data,
+            "dcf": dcf_data
         }
