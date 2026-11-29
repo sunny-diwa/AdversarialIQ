@@ -136,6 +136,7 @@ class SimulationBroker:
             tp = pos.get("take_profit")
             sq = pos["signed_qty"]
 
+            entry = pos["entry_price"]
             for idx, bar in df.iterrows():
                 b_open = float(bar["Open"])
                 b_high = float(bar["High"])
@@ -143,6 +144,7 @@ class SimulationBroker:
                 ts_str = idx.strftime("%Y-%m-%d %H:%M") if hasattr(idx, "strftime") else str(idx)
 
                 if sq > 0:  # LONG position: stop below, target above
+                    # Check triggers against established stop and target for this bar
                     if sl and b_open <= sl:
                         ev = self._close_position_exact(sym, b_open * (1.0 - self.slippage_rate), f"GAP STOP-LOSS HIT (Open ${b_open:.2f} <= SL ${sl:.2f})", ts_str)
                         triggered.append(ev)
@@ -159,7 +161,22 @@ class SimulationBroker:
                         ev = self._close_position_exact(sym, tp * (1.0 - self.slippage_rate), f"TAKE-PROFIT TRIGGERED @ ${tp:.2f}", ts_str)
                         triggered.append(ev)
                         break
+
+                    # If not stopped out, ratchet trailing stop forward for subsequent price action
+                    gain_pct = (b_high - entry) / entry if entry > 0 else 0.0
+                    if gain_pct >= 0.045:  # +4.5% profit reached: lock in at least +2.5%
+                        trail_stop = round(entry * 1.025, 2)
+                        if sl is None or trail_stop > sl:
+                            sl = trail_stop
+                            pos["stop_loss"] = sl
+                    elif gain_pct >= 0.022:  # +2.2% profit reached: move to breakeven + slippage buffer
+                        be_stop = round(entry * 1.002, 2)
+                        if sl is None or be_stop > sl:
+                            sl = be_stop
+                            pos["stop_loss"] = sl
+
                 elif sq < 0:  # SHORT position: stop above, target below
+                    # Check triggers against established stop and target for this bar
                     if sl and b_open >= sl:
                         ev = self._close_position_exact(sym, b_open * (1.0 + self.slippage_rate), f"SHORT GAP STOP-LOSS HIT (Open ${b_open:.2f} >= SL ${sl:.2f})", ts_str)
                         triggered.append(ev)
@@ -176,6 +193,19 @@ class SimulationBroker:
                         ev = self._close_position_exact(sym, tp * (1.0 + self.slippage_rate), f"SHORT TAKE-PROFIT TRIGGERED @ ${tp:.2f}", ts_str)
                         triggered.append(ev)
                         break
+
+                    # If not stopped out, ratchet trailing stop forward for subsequent price action
+                    gain_pct = (entry - b_low) / entry if entry > 0 else 0.0
+                    if gain_pct >= 0.045:  # +4.5% profit on short: lock in +2.5%
+                        trail_stop = round(entry * 0.975, 2)
+                        if sl is None or trail_stop < sl:
+                            sl = trail_stop
+                            pos["stop_loss"] = sl
+                    elif gain_pct >= 0.022:  # +2.2% profit on short: move to breakeven
+                        be_stop = round(entry * 0.998, 2)
+                        if sl is None or be_stop < sl:
+                            sl = be_stop
+                            pos["stop_loss"] = sl
         if triggered:
             self.save()
         return triggered
@@ -226,6 +256,15 @@ class SimulationBroker:
         self.closed_trades.append(rec)
         self.save()
         return rec
+
+    def close_all_positions(self, prices: Dict[str, float], reason: str, ts: str) -> List[Dict[str, Any]]:
+        """Liquidates all open positions immediately (e.g. for Friday weekend de-risking closeout)."""
+        closed = []
+        for sym in list(self.positions.keys()):
+            fill_p = float(prices.get(sym) or self.positions[sym]["entry_price"])
+            rec = self._close_position_exact(sym, fill_p, reason, ts, pct=1.0)
+            closed.append(rec)
+        return closed
 
     def execute_decision(
         self,
@@ -301,11 +340,25 @@ class SimulationBroker:
         if qty <= 0:
             return {"status": "VETOED", "symbol": sym, "action": act, "message": "Insufficient remaining ticker allocation or buying power."}
 
-        # Validate/enforce safe mathematical brackets
+        # Validate/enforce safe mathematical brackets with mandatory 2:1 Reward:Risk & max 3% risk cap
+        max_risk_pct = 0.030  # Max 3.0% risk per trade to prevent large drawdowns
         safe_dist = max(round(atr_14 * 1.35, 2), round(fill_price * 0.018, 2))
+        max_dist = round(fill_price * max_risk_pct, 2)
+        safe_dist = min(safe_dist, max_dist)
+
         if act == "BUY":
-            sl = round(float(stop_loss), 2) if (stop_loss and float(stop_loss) < fill_price * 0.992 and float(stop_loss) > fill_price * 0.85) else round(fill_price - safe_dist, 2)
-            tp = round(float(take_profit), 2) if (take_profit and float(take_profit) > fill_price * 1.01) else round(fill_price + safe_dist * 2.0, 2)
+            # Stop loss must be within 1.5% and 3.0% below fill price
+            if stop_loss and float(stop_loss) < fill_price * 0.992:
+                sl = max(round(float(stop_loss), 2), round(fill_price - max_dist, 2))
+            else:
+                sl = round(fill_price - safe_dist, 2)
+
+            risk_amt = fill_price - sl
+            min_tp = round(fill_price + risk_amt * 2.0, 2)  # Minimum 2:1 Reward:Risk
+            if take_profit and float(take_profit) >= min_tp:
+                tp = round(float(take_profit), 2)
+            else:
+                tp = min_tp
 
             cost = round(qty * fill_price, 2)
             self.cash -= cost
@@ -347,8 +400,18 @@ class SimulationBroker:
             return {"status": "FILLED", **rec}
 
         elif act == "SHORT":
-            sl = round(float(stop_loss), 2) if (stop_loss and float(stop_loss) > fill_price * 1.008 and float(stop_loss) < fill_price * 1.15) else round(fill_price + safe_dist, 2)
-            tp = round(float(take_profit), 2) if (take_profit and float(take_profit) < fill_price * 0.99) else round(fill_price - safe_dist * 2.0, 2)
+            # Stop loss must be within 1.5% and 3.0% above fill price
+            if stop_loss and float(stop_loss) > fill_price * 1.008:
+                sl = min(round(float(stop_loss), 2), round(fill_price + max_dist, 2))
+            else:
+                sl = round(fill_price + safe_dist, 2)
+
+            risk_amt = sl - fill_price
+            min_tp = round(fill_price - risk_amt * 2.0, 2)  # Minimum 2:1 Reward:Risk
+            if take_profit and float(take_profit) <= min_tp:
+                tp = round(float(take_profit), 2)
+            else:
+                tp = min_tp
 
             proceeds = round(qty * fill_price, 2)
             self.cash += proceeds

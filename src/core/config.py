@@ -54,10 +54,39 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 MISTRAL_API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
 NVIDIA_API_KEY = os.environ.get("NVIDIA_API_KEY", "").strip()
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434").strip()
+CLOUDFLARE_ACCOUNT_ID = os.environ.get("CLOUDFLARE_ACCOUNT_ID", "ddfb0276dee45a708e3d018d8c6b9843").strip()
+CLOUDFLARE_API_TOKEN = os.environ.get("CLOUDFLARE_API_TOKEN", os.environ.get("CLOUDFLARE_API_KEY", "")).strip()
 
 # 3. External Data Layer API Keys
 FRED_API_KEY = os.environ.get("FRED_API_KEY", "").strip()
 FINNHUB_API_KEY = os.environ.get("FINNHUB_API_KEY", "").strip()
+
+# Environment Credentials Manifest Generator (Boolean presence only, no secrets exposed)
+ENV_STATUS_FILE = DATA_DIR / "env_status.json"
+
+def sync_env_status() -> Dict[str, bool]:
+    """Generates an audit status map indicating which environment variables are present."""
+    status_map = {
+        "GROQ_API_KEY": bool(GROQ_API_KEY),
+        "GEMINI_API_KEY": bool(GEMINI_API_KEY),
+        "MISTRAL_API_KEY": bool(MISTRAL_API_KEY),
+        "NVIDIA_API_KEY": bool(NVIDIA_API_KEY),
+        "CLOUDFLARE_API_TOKEN": bool(CLOUDFLARE_API_TOKEN),
+        "CLOUDFLARE_ACCOUNT_ID": bool(CLOUDFLARE_ACCOUNT_ID),
+        "ALPACA_API_KEY": bool(ALPACA_API_KEY),
+        "ALPACA_SECRET_KEY": bool(ALPACA_SECRET_KEY),
+        "FINNHUB_API_KEY": bool(FINNHUB_API_KEY),
+        "FRED_API_KEY": bool(FRED_API_KEY),
+    }
+    try:
+        with open(ENV_STATUS_FILE, "w", encoding="utf-8") as f:
+            json.dump(status_map, f, indent=2)
+    except Exception as e:
+        logger.warning(f"Failed to write env_status.json: {e}")
+    return status_map
+
+# Automatically sync status on module load
+sync_env_status()
 
 # Load S&P 500 Master Catalog
 SP500_STOCKS: List[dict] = []

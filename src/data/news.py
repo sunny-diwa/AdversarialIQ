@@ -95,7 +95,14 @@ TIER1_BEARISH_PHRASES = [
     r"guidance\s+cut",
     r"bankruptcy\s+filing",
     r"default\s+on\s+debt",
-    r"share\s+losses"
+    r"share\s+losses",
+    r"worst\s+(day|week|month|year|drop|fall|plunge|rout)",
+    r"worst\s+day\s+since",
+    r"bear\s+market",
+    r"(chip|tech|market)\s+rout",
+    r"(below|off|down\s+from)\s+(record|all-time)\s+highs?",
+    r"bloodbath",
+    r"heavy\s+selling"
 ]
 
 POSITIVE_WORDS = {
@@ -119,7 +126,12 @@ NEGATIVE_WORDS = {
     "warning", "slashes", "slashed", "debt", "default", "scandal", "risk", "risks", "disappoint",
     "disappoints", "disappointed", "removed", "removes", "removal", "ousted", "ouster", "fired",
     "fires", "firing", "resigned", "resigns", "resignation", "terminated", "termination",
-    "fraud", "subpoena", "sanctions", "indictment", "antitrust", "collapse", "collapses", "collapsing"
+    "fraud", "subpoena", "sanctions", "indictment", "antitrust", "collapse", "collapses", "collapsing",
+    "worst", "bear", "rout", "routs", "routing", "selloff", "selloffs", "sink", "sinks", "sinking",
+    "sank", "crash", "crashes", "crashing", "crashed", "dump", "dumps", "dumping", "dumped",
+    "bloodbath", "tumble", "tumbles", "tumbling", "tumbled", "bleed", "bleeds", "bleeding",
+    "capitulation", "capitulate", "slammed", "slams", "slamming", "hammered", "slid", "slide",
+    "slides", "sliding"
 }
 
 
@@ -151,6 +163,11 @@ def calculate_sentiment(text: str) -> Dict[str, Any]:
     words = re.findall(r"\b[a-z]+\b", lower_text)
     pos_count = sum(1 for w in words if w in POSITIVE_WORDS)
     neg_count = sum(1 for w in words if w in NEGATIVE_WORDS)
+
+    # Disallow false positive "record" when describing a decline from highs (e.g. "below record highs")
+    if re.search(r"(below|off|down\s+from)\s+(?:its\s+)?(?:record|all-time)", lower_text):
+        if "record" in words and pos_count > 0:
+            pos_count = max(0, pos_count - words.count("record"))
 
     # High-impact Tier-1 phrases heavily weight the score
     effective_pos = pos_count + (tier1_bull_matches * 5.0)
@@ -186,6 +203,20 @@ def calculate_sentiment(text: str) -> Dict[str, Any]:
             else:
                 label = "NEUTRAL"
                 intensity = "LOW"
+
+    # 3. FinGPT Quantitative Sentiment Calibration (AI4Finance FinGPT Framework)
+    try:
+        from src.data.quantitative_sentiment import calibrate_linguistic_with_quantitative
+        cal_score, cal_lbl, quant_meta = calibrate_linguistic_with_quantitative(
+            linguistic_score=score,
+            text_context=text
+        )
+        if quant_meta.get("calibrated"):
+            score = cal_score
+            label = cal_lbl
+            intensity = "HIGH" if abs(score) >= 0.50 else "MODERATE"
+    except Exception as e:
+        logger.debug(f"FinGPT quantitative sentiment calibration skipped: {e}")
 
     return {
         "score": round(score, 2),

@@ -15,27 +15,77 @@ logger = logging.getLogger("SimAdversarialDebate")
 
 
 def extract_json_object(raw_text: str) -> Optional[Dict[str, Any]]:
-    """Extracts the outermost JSON object cleanly even if wrapped in markdown fences."""
+    """Extracts JSON object cleanly and robustly across markdown fences, double braces, and regex key recovery."""
     if not raw_text:
         return None
     cleaned = raw_text.strip()
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
-    if fence_match:
-        cleaned = fence_match.group(1)
+
+    # 1. Strip markdown code fences if present
+    cleaned = re.sub(r"^```(?:json)?", "", cleaned, flags=re.MULTILINE).strip()
+    cleaned = re.sub(r"```$", "", cleaned, flags=re.MULTILINE).strip()
+
+    # 2. Fix duplicated double braces e.g. {{ ... }}
+    cleaned = re.sub(r"\{\s*\{", "{", cleaned)
+    cleaned = re.sub(r"\}\s*\}", "}", cleaned)
+
+    # 3. Locate outermost balanced or bracket range
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        candidate = cleaned[start:end + 1]
+    elif start != -1:
+        candidate = cleaned[start:] + "}"
     else:
-        start = cleaned.find("{")
-        end = cleaned.rfind("}")
-        if start != -1 and end > start:
-            cleaned = cleaned[start:end + 1]
+        candidate = cleaned
+
+    # Try direct parse
     try:
-        return json.loads(cleaned)
+        return json.loads(candidate)
     except Exception:
-        # Remove trailing commas before closing braces/brackets
-        try:
-            repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
-            return json.loads(repaired)
-        except Exception:
-            return None
+        pass
+
+    # Try removing trailing commas
+    try:
+        repaired = re.sub(r",\s*([}\]])", r"\1", candidate)
+        return json.loads(repaired)
+    except Exception:
+        pass
+
+    # 4. Fallback: Direct regex key recovery to prevent dropping valid orders into HOLD
+    act_m = re.search(r"\"?action\"?\s*:\s*\"?(BUY|SELL|SHORT|COVER|HOLD)\"?", raw_text, re.IGNORECASE)
+    if act_m:
+        action = act_m.group(1).upper()
+        alloc_m = re.search(r"\"?allocation_pct\"?\s*:\s*([0-9.]+)", raw_text, re.IGNORECASE)
+        sl_m = re.search(r"\"?stop_loss\"?\s*:\s*([0-9.]+)", raw_text, re.IGNORECASE)
+        tp_m = re.search(r"\"?take_profit\"?\s*:\s*([0-9.]+)", raw_text, re.IGNORECASE)
+        conf_m = re.search(r"\"?confidence\"?\s*:\s*([0-9.]+)", raw_text, re.IGNORECASE)
+        reas_m = re.search(r"\"?reasoning\"?\s*:\s*\"([^\"]+)\"", raw_text, re.IGNORECASE)
+        return {
+            "action": action,
+            "allocation_pct": float(alloc_m.group(1)) if alloc_m else 10.0,
+            "stop_loss": float(sl_m.group(1)) if sl_m else 0.0,
+            "take_profit": float(tp_m.group(1)) if tp_m else 0.0,
+            "confidence": int(float(conf_m.group(1))) if conf_m else 70,
+            "reasoning": reas_m.group(1) if reas_m else raw_text[:200].replace("\n", " ")
+        }
+
+    return None
+
+
+def strip_thinking_prefix(text: str) -> str:
+    """Removes verbose thought scratchpad to expose only crisp arguments/decisions."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    if "Thinking Process:" in cleaned:
+        parts = cleaned.split("Thinking Process:")
+        after = parts[-1]
+        if "```json" in after:
+            return after[after.find("```json"):]
+        elif "Verdict:" in after or "VERDICT_TAG" in after:
+            return after[-800:]
+        return after[-1000:]
+    return cleaned.strip()
 
 
 def parse_verdict_tag(text: str, allow_concede: bool = True) -> str:
@@ -77,13 +127,28 @@ def format_dossier_block(dossier: Dict[str, Any], session_mode: str = "INTRADAY_
     mda_snip = (sec.get("mda_summary") or "")[:220]
     risk_snip = (sec.get("risk_factors_summary") or "")[:200]
 
-    return f"""[PRICE & SESSION]: Price=${price:.2f} | PrevClose=${q.get('prev_close',price):.2f} | DayChg={q.get('pct_change',0):+.2f}% | PreMktGap={q.get('premarket_gap_pct',0):+.2f}% | 1hChg={t.get('ret_1h_pct',0):+.2f}% | 3hChg={t.get('ret_3h_pct',0):+.2f}% | 5dPrior={t.get('prior_5d_pct',0):+.2f}%
+    fingpt = dossier.get("fingpt_forecast")
+    fingpt_lines = ""
+    if fingpt:
+        pos_str = "; ".join(fingpt.get("positive_developments", [])) or "None cited"
+        neg_str = "; ".join(fingpt.get("potential_concerns", [])) or "None cited"
+        pred_bin = fingpt.get("predicted_bin", "NEUTRAL")
+        conf = fingpt.get("confidence", 50)
+        summary = fingpt.get("summary_rationale", "")
+        fingpt_lines = (
+            f"\n[FINGPT DEEP MULTI-FACTOR FORECAST]: PredictedTrajectory={pred_bin} (Confidence={conf}%)\n"
+            f"  * Bull Catalysts (Positive Developments): {pos_str}\n"
+            f"  * Bear Risks (Potential Concerns): {neg_str}\n"
+            f"  * Synthesis: {summary}"
+        )
+
+    return f"""[PRICE & SESSION]: Price=${price:.2f} | PrevClose=${q.get('prev_close',price):.2f} | DayChg={q.get('pct_change',0):+.2f}% | PreMktGap={q.get('premarket_gap_pct',0):+.2f}% | 1hChg={t.get('ret_1h_pct',0):+.2f}% | 3hChg={t.get('ret_3h_pct',0):+.2f}% | 5dPrior={t.get('prior_5d_pct',0):+.2f}
 [HOURLY TECHNICALS]: RSI1h={t.get('rsi',50):.1f} (DailyRSI={t.get('rsi_daily',50):.1f}) | MACD={t.get('macd',0):.2f} vs Sig={t.get('macd_signal',0):.2f} (Hist={t.get('macd_hist',0):+.2f}) | VWAP=${t.get('vwap',price):.2f} ({'ABOVE' if t.get('above_vwap') else 'BELOW'}) | SMA20=${t.get('sma20',price):.2f} SMA50=${t.get('sma50',price):.2f} SMA200=${t.get('sma200',price):.2f} | BB=[${t.get('bb_lower',price):.2f}, ${t.get('bb_upper',price):.2f}] | StochK={t.get('stoch_k',50):.1f} | DailyATR=${t.get('atr',2):.2f} (1hATR=${t.get('atr_1h',1):.2f}) | 1hVolRatio={t.get('vol_ratio_intraday',1.0):.2f}x
 [CALCULATED A-CIS SCORES]: LiveUp={sc.get('up_score',50)} vs LiveDown={sc.get('down_score',50)} (Spread={sc.get('net_directional_spread',0):+.1f}, Bias={sc.get('dominant_bias')}) | MovProb={sc.get('movement_probability_score',50)}/100 | TechScorecard(Trend={tsc.get('trend_score',50)}, Mom={tsc.get('momentum_score',50)}, Composite={tsc.get('composite_bias','NEUTRAL')}) | StartOfDay(Up={sod.get('up_score',50)} vs Down={sod.get('down_score',50)}, Gap={sod.get('open_gap_pct',0):+.2f}%)
 [4D ECOSYSTEM]: Suppliers=[{sup_str}] | Customers=[{cus_str}] | Competitors=[{cmp_str}]
 [FUNDAMENTALS & MACRO]: Macro={m.get('summary')} | Earnings={e.get('blackout_status')} ({e.get('reason')}) | InsiderForm4={ins.get('cluster_verdict')} (Buys={ins.get('recent_buys_count',0)}/Sells={ins.get('recent_sells_count',0)}) | SEC MD&A: {mda_snip} | Risks: {risk_snip}
 [REAL FINNHUB NEWS <= {dossier.get('as_of')}]: Overall={n.get('overall_sentiment',{}).get('label','NEUTRAL')} ({n.get('overall_sentiment',{}).get('score',0):+.2f})
-{news_lines}"""
+{news_lines}{fingpt_lines}"""
 
 
 class AdversarialDebateEngine:
@@ -109,7 +174,7 @@ class AdversarialDebateEngine:
         self.judge_model = judge_model
         self.analyst_provider = analyst_provider
         self.analyst_model = analyst_model
-        self.max_debate_rounds = max(2, max_debate_rounds)
+        self.max_debate_rounds = max(1, max_debate_rounds)
 
     def run_premarket_all_stocks(
         self,
@@ -155,7 +220,7 @@ class AdversarialDebateEngine:
                 model=self.analyst_model,
                 symbol="PREMARKET",
                 temperature=0.25,
-                max_tokens=1600,
+                max_tokens=500,
                 strict_llm=True,
                 max_retries=5
             )
@@ -226,7 +291,7 @@ class AdversarialDebateEngine:
                 model=self.analyst_model,
                 symbol="TRIAGE",
                 temperature=0.2,
-                max_tokens=1000,
+                max_tokens=300,
                 strict_llm=True,
                 max_retries=5
             )
@@ -270,6 +335,15 @@ class AdversarialDebateEngine:
         sym = dossier["symbol"]
         comp = dossier["company_name"]
         as_of = dossier["as_of"]
+
+        # FinGPT Forecaster Enrichment
+        if "fingpt_forecast" not in dossier:
+            try:
+                from src.agents.fingpt_forecaster import enrich_dossier_with_fingpt
+                dossier = enrich_dossier_with_fingpt(dossier)
+            except Exception as e:
+                logger.warning(f"FinGPT enrichment notice for {sym}: {e}")
+
         dossier_block = format_dossier_block(dossier, session_mode=session_mode)
 
         bull_sys = load_prompt("simulation/bull_debate_system.txt", symbol=sym, company_name=comp)
@@ -301,7 +375,7 @@ class AdversarialDebateEngine:
                 model=self.bull_model,
                 symbol=sym,
                 temperature=0.35,
-                max_tokens=1100,
+                max_tokens=700,
                 strict_llm=True,
                 max_retries=5
             )
@@ -312,8 +386,8 @@ class AdversarialDebateEngine:
             bull_msg = f"Bull Thesis: Point-in-time momentum and ecosystem positioning indicate upside resilience for {sym}. VERDICT_TAG: MAINTAIN"
             bull_model_used = "fallback_prosecutor"
 
-        bull_history.append({"role": "user", "content": bull_open_usr})
-        bull_history.append({"role": "assistant", "content": bull_msg})
+        bull_history.append({"role": "user", "content": f"Opening setup for {sym} at {as_of}."})
+        bull_history.append({"role": "assistant", "content": bull_msg[:800]})
         transcript.append({
             "round": 1, "speaker": "BULL", "model": bull_model_used,
             "tag": "MAINTAIN", "text": bull_msg
@@ -328,7 +402,7 @@ class AdversarialDebateEngine:
             bear_memory=bear_memory_str,
             session_context=session_context_str,
             dossier_block=dossier_block,
-            opponent_message=bull_msg
+            opponent_message=strip_thinking_prefix(bull_msg)
         )
         try:
             r1_bear = LLMManager.generate(
@@ -338,7 +412,7 @@ class AdversarialDebateEngine:
                 model=self.bear_model,
                 symbol=sym,
                 temperature=0.35,
-                max_tokens=1100,
+                max_tokens=700,
                 strict_llm=True,
                 max_retries=5
             )
@@ -349,8 +423,8 @@ class AdversarialDebateEngine:
             bear_msg = f"Bear Thesis: Technical exhaustion and overhead supply pressure challenge upside in {sym}. VERDICT_TAG: MAINTAIN"
             bear_model_used = "fallback_challenger"
 
-        bear_history.append({"role": "user", "content": bear_open_usr})
-        bear_history.append({"role": "assistant", "content": bear_msg})
+        bear_history.append({"role": "user", "content": f"Opening challenge for {sym} at {as_of} against Bull: {bull_msg[:300]}"})
+        bear_history.append({"role": "assistant", "content": bear_msg[:800]})
         transcript.append({
             "round": 1, "speaker": "BEAR", "model": bear_model_used,
             "tag": "MAINTAIN", "text": bear_msg
@@ -364,7 +438,7 @@ class AdversarialDebateEngine:
             # Bull Rebuts Bear -> Can Concede!
             bull_reb_usr = load_prompt(
                 "simulation/bull_rebuttal_user.txt",
-                opponent_message=bear_msg,
+                opponent_message=bear_msg[:600],
                 round_num=str(rnd)
             )
             try:
@@ -376,7 +450,7 @@ class AdversarialDebateEngine:
                     model=self.bull_model,
                     symbol=sym,
                     temperature=0.3,
-                    max_tokens=1000,
+                    max_tokens=350,
                     strict_llm=True,
                     max_retries=5
                 )
@@ -389,7 +463,7 @@ class AdversarialDebateEngine:
 
             bull_tag = parse_verdict_tag(bull_msg, allow_concede=True)
             bull_history.append({"role": "user", "content": bull_reb_usr})
-            bull_history.append({"role": "assistant", "content": bull_msg})
+            bull_history.append({"role": "assistant", "content": bull_msg[:800]})
             transcript.append({
                 "round": rnd, "speaker": "BULL", "model": bull_mod,
                 "tag": bull_tag, "text": bull_msg
@@ -402,7 +476,7 @@ class AdversarialDebateEngine:
             # Bear Rebuts Bull -> Can Concede!
             bear_reb_usr = load_prompt(
                 "simulation/bear_rebuttal_user.txt",
-                opponent_message=bull_msg,
+                opponent_message=bull_msg[:600],
                 round_num=str(rnd)
             )
             try:
@@ -414,7 +488,7 @@ class AdversarialDebateEngine:
                     model=self.bear_model,
                     symbol=sym,
                     temperature=0.3,
-                    max_tokens=1000,
+                    max_tokens=350,
                     strict_llm=True,
                     max_retries=5
                 )
@@ -427,7 +501,7 @@ class AdversarialDebateEngine:
 
             bear_tag = parse_verdict_tag(bear_msg, allow_concede=True)
             bear_history.append({"role": "user", "content": bear_reb_usr})
-            bear_history.append({"role": "assistant", "content": bear_msg})
+            bear_history.append({"role": "assistant", "content": bear_msg[:800]})
             transcript.append({
                 "round": rnd, "speaker": "BEAR", "model": bear_mod,
                 "tag": bear_tag, "text": bear_msg
@@ -439,7 +513,7 @@ class AdversarialDebateEngine:
 
         # Format full debate transcript & compact calculated score summary for Execution Agent 3
         transcript_text = "\n\n".join([
-            f"[Round {t['round']} - {t['speaker']} ({t['model']}) | {t['tag']}]:\n{t['text']}"
+            f"[Round {t['round']} - {t['speaker']} ({t['model']}) | {t['tag']}]:\n{strip_thinking_prefix(t['text'])[:600]}"
             for t in transcript
         ])
         if winner == "BULL":
@@ -453,10 +527,14 @@ class AdversarialDebateEngine:
         atr = float(dossier["technicals"]["atr"])
         sc = dossier["catalyst_scores"]
         t = dossier["technicals"]
+        fingpt = dossier.get("fingpt_forecast")
+        fingpt_line = ""
+        if fingpt:
+            fingpt_line = f" | FinGPT={fingpt.get('predicted_bin','NEUTRAL')} (Conf={fingpt.get('confidence',50)}%)"
         score_summary = (
             f"A-CIS Up={sc.get('up_score',50)} vs Down={sc.get('down_score',50)} (Spread={sc.get('net_directional_spread',0):+.1f}, {sc.get('dominant_bias')}) | "
             f"MovProb={sc.get('movement_probability_score',50)} | RSI1h={t['rsi']:.1f} VWAP=${t['vwap']:.2f}({'ABOVE' if t['above_vwap'] else 'BELOW'}) MACD_Hist={t['macd_hist']:+.2f} | "
-            f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}"
+            f"SMA20=${t['sma20']:.2f} SMA50=${t['sma50']:.2f}{fingpt_line}"
         )
 
         # Agent 3: Execution Portfolio Manager Decision
@@ -491,7 +569,7 @@ class AdversarialDebateEngine:
                 model=self.judge_model,
                 symbol=sym,
                 temperature=0.15,
-                max_tokens=1100,
+                max_tokens=850,
                 strict_llm=True,
                 max_retries=5
             )

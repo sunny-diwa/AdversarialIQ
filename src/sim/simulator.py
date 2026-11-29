@@ -47,7 +47,8 @@ class AgenticTradingSimulator:
         analyst_model: str = "openai/gpt-oss-20b",
         pacing_sleep_sec: float = 0.8,
         dynamic_universe: bool = True,
-        top_n_candidates: int = 10
+        top_n_candidates: int = 10,
+        weekend_closeout: bool = True
     ):
         # Strictly disable Alpaca inside simulator process
         os.environ["ALPACA_ENABLED"] = "false"
@@ -59,6 +60,7 @@ class AgenticTradingSimulator:
         self.pacing_sleep_sec = pacing_sleep_sec
         self.dynamic_universe = dynamic_universe
         self.top_n_candidates = top_n_candidates
+        self.weekend_closeout = weekend_closeout
 
         self.run_dir = DATA_DIR / "sim_runs" / run_id
         self.conv_dir = self.run_dir / "conversations"
@@ -297,6 +299,11 @@ class AgenticTradingSimulator:
                 )
                 time.sleep(self.pacing_sleep_sec)
                 debate_syms = triage_parsed.get("debate_symbols", [])[:self.max_debates_per_hour]
+                # Ensure all open positions are always reviewed each hour for active profit taking / loss cutting!
+                for pos_sym in list(self.broker.positions.keys()):
+                    if pos_sym not in debate_syms and pos_sym in hourly_dossiers:
+                        debate_syms.append(pos_sym)
+
                 triage_note = triage_parsed.get("hourly_market_note", "")
                 triage_details = triage_parsed.get("symbol_triage_notes", {})
                 triage_md = f"**Top Movement Movers ({cp_dt.strftime('%H:%M')}):** {hourly_rank_table}\n\n**Hourly Technical Triage:** {triage_note}\n**Selected for Deep Debate:** `{', '.join(debate_syms)}`\n" + "\n".join([
@@ -321,6 +328,8 @@ class AgenticTradingSimulator:
                 bp_now = self.broker.available_buying_power(cur_prices)
                 pos_str = self.broker.get_position_summary_for_prompt(sym, cur_prices[sym])
                 sess_ctx = self.memory.format_session_memory_for_prompt(sym) + "\nRecent Days:\n" + self.memory.format_day_memory_for_prompt(max_days=3)
+                if self.weekend_closeout and trade_day.weekday() == 4 and cp_dt.time() >= dt_time(15, 0):
+                    sess_ctx += "\n[CALENDAR NOTICE]: It is Friday afternoon. The WEEKEND DE-RISKING MANDATE is in effect. All positions will be flattened at 15:55. Do not initiate new overnight swing positions."
 
                 debate_res = self.debate_engine.run_stock_debate_and_order(
                     dossier=dossier,
@@ -340,6 +349,12 @@ class AgenticTradingSimulator:
                 dec = debate_res["decision"]
                 act = str(dec.get("action", "HOLD")).upper()
                 fill_price = self.store.get_execution_fill_price(sym, cp_dt) or cur_prices[sym]
+
+                # Weekend Closeout Protection: Disallow opening new positions on Friday afternoon
+                is_friday_afternoon = (trade_day.weekday() == 4 and cp_dt.time() >= dt_time(15, 0))
+                if self.weekend_closeout and is_friday_afternoon and act in ("BUY", "SHORT") and sym not in self.broker.positions:
+                    logger.info(f"  [{cp_dt.strftime('%H:%M')} BLOCKED] {act} {sym} | Friday weekend closeout rule: No new positions permitted after 15:00 on Friday.")
+                    act = "HOLD"
 
                 exec_res = self.broker.execute_decision(
                     sym=sym,
@@ -383,11 +398,14 @@ class AgenticTradingSimulator:
                         "date": d_str,
                         "time": cp_dt.strftime("%H:%M"),
                         "symbol": sym,
+                        "price": fill_price,
                         "winner": debate_res["winner"],
                         "conceded_by": debate_res["conceded_by"],
                         "rounds": debate_res["rounds_used"],
                         "decision": dec,
                         "execution": exec_res,
+                        "judge_model": debate_res.get("judge_model"),
+                        "judge_raw": debate_res.get("judge_raw"),
                         "transcript": debate_res["transcript"]
                     }) + "\n")
 
@@ -421,6 +439,27 @@ class AgenticTradingSimulator:
                 self._append_day_transcript(
                     d_str,
                     f"> 🎯 **CLOSE-HOUR BRACKET TRIGGERED ({hit['time']}):** `{hit['action']} {hit['quantity']} {hit['symbol']}` @ `${hit['price']:.2f}` | PnL=`${hit['realized_pnl']:+.2f}`"
+                )
+
+        # =====================================================================
+        # WEEKEND CLOSEOUT RULE: Flatten all open positions on Friday before close (15:55 / 16:00)
+        # =====================================================================
+        if self.weekend_closeout and trade_day.weekday() == 4 and self.broker.positions:
+            close_prices = {s: self.store.get_mark_to_market_price(s, eod_dt) for s in list(self.broker.positions.keys())}
+            weekend_closed = self.broker.close_all_positions(
+                prices=close_prices,
+                reason="WEEKEND CLOSEOUT: Flattening open position before Friday close (15:55) to eliminate gap risk.",
+                ts=f"{d_str} 15:55"
+            )
+            for rec in weekend_closed:
+                self.memory.record_trade_event_today(rec)
+                logger.info(
+                    f"  [15:55 WEEKEND CLOSEOUT] {rec['action']} {rec['quantity']} {rec['symbol']} @ ${rec['price']:.2f} "
+                    f"| PnL=${rec['realized_pnl']:+.2f} ({rec['pnl_pct']:+.2f}%) | Gap risk eliminated."
+                )
+                self._append_day_transcript(
+                    d_str,
+                    f"> 🛡️ **WEEKEND CLOSEOUT ({rec['time']}):** `{rec['action']} {rec['quantity']} {rec['symbol']}` @ `${rec['price']:.2f}` | PnL=`${rec['realized_pnl']:+.2f}` ({rec['pnl_pct']:+.2f}%)"
                 )
 
         # =====================================================================

@@ -18,6 +18,8 @@ import requests
 import yfinance as yf
 
 from src.core.config import (
+    CLOUDFLARE_ACCOUNT_ID,
+    CLOUDFLARE_API_TOKEN,
     GEMINI_API_KEY,
     GROQ_API_KEY,
     MISTRAL_API_KEY,
@@ -45,6 +47,7 @@ class LLMManager:
     ]
 
     GEMINI_MODELS = [
+        {"id": "gemini-4-hydrogen", "name": "Google Gemini 4 Hydrogen (Recommended / Ultra Fast)", "context": 1048576},
         {"id": "gemini-3-flash-preview", "name": "Google Gemini 3 Flash Preview (Recommended / Free Tier)", "context": 1048576},
         {"id": "gemini-flash-latest", "name": "Google Gemini Flash Latest", "context": 1048576},
         {"id": "gemini-2.5-flash-lite", "name": "Google Gemini 2.5 Flash Lite", "context": 1048576},
@@ -63,6 +66,13 @@ class LLMManager:
         {"id": "z-ai/glm-5.3-flash", "name": "NVIDIA: GLM 5.3 Flash (Ultra Fast)", "context": 128000},
         {"id": "meta/llama-3.3-70b-instruct", "name": "NVIDIA: Llama 3.3 70B Instruct", "context": 128000},
         {"id": "mistralai/mistral-large-2-instruct", "name": "NVIDIA: Mistral Large 2", "context": 128000}
+    ]
+
+    CLOUDFLARE_MODELS = [
+        {"id": "@cf/meta/llama-3.1-70b-instruct", "name": "Cloudflare: Llama 3.1 70B Instruct (Institutional)", "context": 131072},
+        {"id": "@cf/meta/llama-3.1-8b-instruct", "name": "Cloudflare: Llama 3.1 8B Instruct (Ultra Fast ~390ms)", "context": 131072},
+        {"id": "@cf/mistral/mistral-7b-instruct-v0.1", "name": "Cloudflare: Mistral 7B Instruct", "context": 32768},
+        {"id": "@cf/moonshotai/kimi-k2.7-code", "name": "Cloudflare: Moonshot Kimi K2.7 Code", "context": 131072},
     ]
 
     @classmethod
@@ -245,6 +255,36 @@ class LLMManager:
                     "error": f"Could not connect to Ollama at {url}. Make sure ollama daemon is running."
                 }
 
+        elif provider in ("cloudflare", "cf", "workers-ai"):
+            tok = (api_key or CLOUDFLARE_API_TOKEN).strip()
+            acct = (base_url or CLOUDFLARE_ACCOUNT_ID).strip()
+            if not tok:
+                return {
+                    "status": "DOWN",
+                    "latency_ms": 0,
+                    "provider": "Cloudflare Workers AI",
+                    "error": "Missing Cloudflare API Token. Enter token in .env (CLOUDFLARE_API_TOKEN)."
+                }
+            mod = model or "@cf/moonshotai/kimi-k2.7-code"
+            url = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{mod}"
+            headers = {"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}
+            payload = {"messages": [{"role": "user", "content": "ping"}], "max_tokens": 5}
+            try:
+                res = requests.post(url, headers=headers, json=payload, timeout=8)
+                latency = int((time.time() - start_time) * 1000)
+                if res.status_code == 200:
+                    return {
+                        "status": "LIVE",
+                        "latency_ms": latency,
+                        "provider": "Cloudflare Workers AI",
+                        "model": mod,
+                        "message": f"Connected to Cloudflare Workers AI ({latency}ms latency)."
+                    }
+                else:
+                    return {"status": "DOWN", "latency_ms": latency, "provider": "Cloudflare Workers AI", "error": f"HTTP {res.status_code}: {res.text[:120]}"}
+            except Exception as e:
+                return {"status": "DOWN", "latency_ms": int((time.time() - start_time) * 1000), "provider": "Cloudflare Workers AI", "error": str(e)}
+
         return {"status": "DOWN", "latency_ms": 0, "provider": provider, "error": f"Unknown provider: {provider}"}
 
     @classmethod
@@ -264,11 +304,13 @@ class LLMManager:
             "gemini": cls.GEMINI_MODELS,
             "mistral": cls.MISTRAL_MODELS,
             "nvidia": cls.NVIDIA_MODELS,
+            "cloudflare": cls.CLOUDFLARE_MODELS,
             "ollama": ollama_models,
             "has_groq_key": bool(GROQ_API_KEY),
             "has_gemini_key": bool(GEMINI_API_KEY),
             "has_mistral_key": bool(MISTRAL_API_KEY),
             "has_nvidia_key": bool(NVIDIA_API_KEY),
+            "has_cloudflare_key": bool(CLOUDFLARE_API_TOKEN),
             "ollama_available": len(ollama_models) > 0
         }
 
@@ -284,6 +326,8 @@ class LLMManager:
         mistral_api_key: Optional[str] = None,
         nvidia_api_key: Optional[str] = None,
         ollama_base_url: Optional[str] = None,
+        cloudflare_api_token: Optional[str] = None,
+        cloudflare_account_id: Optional[str] = None,
         symbol: Optional[str] = "AAPL",
         temperature: float = 0.3,
         max_tokens: int = 1500,
@@ -301,44 +345,58 @@ class LLMManager:
         if prov == "groq":
             mod = model or "openai/gpt-oss-120b"
         elif prov in ("gemini", "google"):
-            mod = model or "gemini-3-flash-preview"
+            mod = model or "gemini-flash-lite-latest"
+        elif prov in ("cloudflare", "cf", "workers-ai"):
+            mod = model or "@cf/meta/llama-3.1-8b-instruct"
         elif prov == "mistral":
             mod = model or "codestral-latest"
         elif prov == "nvidia":
             mod = model or "z-ai/glm-5.3-flash"
+        elif prov == "ollama":
+            mod = model or "fingpt:8b"
         else:
-            mod = model or "llama3"
+            mod = model or "fingpt:8b"
 
         g_key = groq_api_key or GROQ_API_KEY
         gem_key = gemini_api_key or GEMINI_API_KEY
         m_key = mistral_api_key or MISTRAL_API_KEY
         nv_key = nvidia_api_key or NVIDIA_API_KEY
         ol_url = ollama_base_url or OLLAMA_BASE_URL
+        cf_tok = cloudflare_api_token or CLOUDFLARE_API_TOKEN
+        cf_acct = cloudflare_account_id or CLOUDFLARE_ACCOUNT_ID
 
-        # Build prioritized execution pool
+        # Build prioritized execution pool with cross-provider failover
         pool: List[tuple] = [(prov, mod)]
         fallback_pool = [
+            ("gemini", "gemini-flash-lite-latest"),
+            ("gemini", "gemini-3.5-flash-lite"),
             ("groq", "openai/gpt-oss-120b"),
-            ("groq", "qwen/qwen3.8-27b"),
             ("groq", "openai/gpt-oss-20b"),
-            ("mistral", "ministral-8b-latest"),
-            ("mistral", "codestral-latest"),
-            ("gemini", "gemini-3-flash-preview"),
-            ("gemini", "gemini-flash-latest"),
-            ("gemini", "gemma-4-31b-it"),
-            ("groq", "allam-2-7b"),
+            ("groq", "qwen/qwen3.8-27b"),
+            ("ollama", "fingpt:8b"),
+            ("ollama", "llama3.1:8b"),
+            ("ollama", "qwen3.5:4b"),
         ]
+
         for pair in fallback_pool:
             if pair not in pool:
                 pool.append(pair)
 
         last_error = "No external providers configured"
-        attempts = max(5, max_retries + 1) if strict_llm else 1
+        attempts = max(10, max_retries + 1) if strict_llm else 1
 
         for attempt in range(attempts):
             now_ts = time.time()
             tried_any = False
             min_cooldown_remaining = None
+
+            # On attempt >= 3, proactively clear transient Groq cooldowns (< 10s) to retry quickly
+            if attempt >= 3:
+                for cand_prov, cand_mod in pool:
+                    if cand_prov == "groq":
+                        pk = f"{cand_prov}:{cand_mod}"
+                        if cls._MODEL_COOLDOWNS.get(pk, 0.0) - now_ts < 10.0:
+                            cls._MODEL_COOLDOWNS.pop(pk, None)
 
             for idx, (cand_prov, cand_mod) in enumerate(pool):
                 # Skip providers without credentials
@@ -350,13 +408,17 @@ class LLMManager:
                     continue
                 if cand_prov == "nvidia" and not nv_key:
                     continue
+                if cand_prov in ("cloudflare", "cf", "workers-ai") and (not cf_tok or not cf_acct):
+                    continue
 
                 pool_key = f"{cand_prov}:{cand_mod}"
                 cooldown_until = cls._MODEL_COOLDOWNS.get(pool_key, 0.0)
                 if now_ts < cooldown_until:
                     rem = cooldown_until - now_ts
-                    if min_cooldown_remaining is None or rem < min_cooldown_remaining:
-                        min_cooldown_remaining = rem
+                    # Only transient rate-limit cooldowns (< 120s) should influence retry sleep, NOT hours-long circuit breakers!
+                    if rem < 120.0:
+                        if min_cooldown_remaining is None or rem < min_cooldown_remaining:
+                            min_cooldown_remaining = rem
                     continue
 
                 tried_any = True
@@ -370,6 +432,8 @@ class LLMManager:
                     mistral_key=m_key,
                     nvidia_key=nv_key,
                     ollama_url=ol_url,
+                    cloudflare_token=cf_tok,
+                    cloudflare_account=cf_acct,
                     symbol=symbol,
                     temperature=temperature,
                     max_tokens=max_tokens,
@@ -389,24 +453,39 @@ class LLMManager:
 
                 err = (res or {}).get("error", "Unknown error")
                 last_error = err
-                # Apply rate-limit or transient cooldown per specific provider:model
-                if "429" in err or "rate" in err.lower():
-                    retry_sec = float((res or {}).get("retry_after") or 8.0)
-                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + min(25.0, max(3.0, retry_sec))
-                elif "503" in err or "502" in err or "timeout" in err.lower():
-                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + 10.0
+                # Apply smart circuit breaker for hard quota exhaustion vs transient cooldown
+                err_lower = err.lower()
+                if "neuron" in err_lower or "allocation" in err_lower or "daily free" in err_lower:
+                    # Cloudflare daily neuron exhaustion - circuit break for 12 hours
+                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + 43200.0
+                    logger.warning(f"Provider {cand_prov}:{cand_mod} hit daily neuron quota ({err[:75]}). Circuit breaking for 12 hours.")
+                elif cand_prov != "gemini" and ("exceeded your current quota" in err_lower or "subscription" in err_lower or "billing_no_api_budget" in err_lower):
+                    # Hard billing/quota wall - circuit break for 2 hours
+                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + 7200.0
+                    logger.warning(f"Provider {cand_prov}:{cand_mod} hit account quota/billing wall ({err[:75]}). Circuit breaking for 2 hours.")
+                elif "tokens per day" in err_lower or "tpd" in err_lower:
+                    # Daily token quota exhausted - circuit break for 12 hours
+                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + 43200.0
+                    logger.warning(f"Provider {cand_prov}:{cand_mod} hit daily tokens per day (TPD) quota ({err[:75]}). Circuit breaking for 12 hours.")
+                elif "429" in err or "rate" in err_lower or "resource_exhausted" in err_lower:
+                    retry_sec = float((res or {}).get("retry_after") or (12.0 if cand_prov == "gemini" else 2.0))
+                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + max(0.6, retry_sec + 0.1)
+                elif "503" in err or "502" in err or "timeout" in err_lower:
+                    cls._MODEL_COOLDOWNS[pool_key] = time.time() + 5.0
 
                 if idx == 0:
                     logger.warning(f"Preferred provider {prov}/{mod} failed ({err}). Trying backup models...")
 
             if strict_llm and attempt < attempts - 1:
-                sleep_s = min(25.0, max(3.0, (min_cooldown_remaining or 5.0) + 1.0))
+                sleep_s = min(6.0, max(1.0, (min_cooldown_remaining or 1.5) + 0.2))
                 logger.info(f"All LLM pool candidates cooled down or busy. Waiting {sleep_s:.1f}s before retry {attempt+2}/{attempts}...")
                 time.sleep(sleep_s)
             else:
                 break
 
         if strict_llm:
+            if not tried_any and min_cooldown_remaining is not None:
+                last_error = f"All models currently in rate-limit cooldown ({min_cooldown_remaining:.1f}s remaining)"
             raise RuntimeError(f"Strict LLM execution failed across all providers/retries: {last_error}")
 
         # 3. Non-strict UI fallback: Autonomous Quantitative Rule Engine
@@ -460,6 +539,8 @@ class LLMManager:
         mistral_key: str,
         nvidia_key: str,
         ollama_url: str,
+        cloudflare_token: str = "",
+        cloudflare_account: str = "",
         symbol: Optional[str] = None,
         temperature: float = 0.3,
         max_tokens: int = 1500,
@@ -490,7 +571,33 @@ class LLMManager:
                         content = str(msg_obj.get("reasoning")).strip()
                     LLMTracer.record_trace("Groq Cloud", mod, latency, trace_prompt, content, "SUCCESS", symbol)
                     return {"content": content, "provider_name": "Groq Cloud"}
-                retry_after = res.headers.get("retry-after") or 6.0
+                retry_after = None
+                # Prioritize x-ratelimit-reset-tokens: Groq TPM token bucket resets in ms or < 3s,
+                # whereas retry-after header reports an overly conservative 20-30s window.
+                if res.headers.get("x-ratelimit-reset-tokens"):
+                    try:
+                        raw_rst = str(res.headers.get("x-ratelimit-reset-tokens")).strip()
+                        if raw_rst.endswith("ms"):
+                            retry_after = max(0.3, float(raw_rst[:-2]) / 1000.0)
+                        elif raw_rst.endswith("s"):
+                            retry_after = max(0.4, float(raw_rst[:-1]))
+                        else:
+                            retry_after = max(0.4, float(raw_rst))
+                    except Exception:
+                        pass
+                if not retry_after and res.headers.get("retry-after"):
+                    try:
+                        retry_after = min(5.0, float(res.headers.get("retry-after")))
+                    except Exception:
+                        pass
+                if not retry_after:
+                    import re
+                    m = re.search(r'try again in (\d+\.?\d*)\s*(s|ms)?', res.text)
+                    if m:
+                        unit = m.group(2)
+                        val = float(m.group(1))
+                        retry_after = max(0.4, val / 1000.0 if unit == "ms" else val)
+                retry_after = retry_after or 2.5
                 err_msg = f"HTTP {res.status_code}: {res.text[:140]}"
                 LLMTracer.record_trace("Groq Cloud", mod, latency, trace_prompt, "", "ERROR", symbol, err_msg)
                 return {"error": err_msg, "retry_after": retry_after}
@@ -498,7 +605,7 @@ class LLMManager:
             elif provider in ("gemini", "google"):
                 if not gemini_key:
                     return {"error": "No Gemini API key"}
-                mod = model or "gemini-3-flash-preview"
+                mod = model or "gemini-flash-lite-latest"
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent?key={gemini_key}"
                 contents = []
                 if messages:
@@ -569,25 +676,73 @@ class LLMManager:
                 LLMTracer.record_trace("NVIDIA NIM", mod, latency, trace_prompt, "", "ERROR", symbol, err_msg)
                 return {"error": err_msg}
 
-            elif provider == "ollama":
-                url = ollama_url.rstrip("/")
-                mod = model or "llama3"
-                history_str = ""
-                if messages:
-                    history_str = "\n".join([f"{m.get('role', 'user').upper()}: {m.get('content', '')}" for m in messages]) + "\n"
-                payload = {
-                    "model": mod,
-                    "prompt": f"{system_prompt}\n\n{history_str}{prompt}",
-                    "stream": False,
-                    "options": {"temperature": temperature}
+            elif provider in ("cloudflare", "cf", "workers-ai"):
+                if not cloudflare_token or not cloudflare_account:
+                    return {"error": "No Cloudflare API token or account ID"}
+                mod = model or "@cf/moonshotai/kimi-k2.7-code"
+                url = f"https://api.cloudflare.com/client/v4/accounts/{cloudflare_account}/ai/run/{mod}"
+                headers = {
+                    "Authorization": f"Bearer {cloudflare_token}",
+                    "Content-Type": "application/json"
                 }
-                res = requests.post(f"{url}/api/generate", json=payload, timeout=20)
+                msg_list = cls._build_openai_messages(system_prompt, prompt, messages)
+                payload = {
+                    "messages": msg_list,
+                    "max_tokens": max_tokens
+                }
+                res = requests.post(url, headers=headers, json=payload, timeout=25)
                 latency = int((time.time() - start_t) * 1000)
                 if res.status_code == 200:
-                    content = res.json().get("response", "").strip()
+                    data = res.json()
+                    result_obj = data.get("result", {})
+                    content = ""
+                    if isinstance(result_obj, dict):
+                        content = result_obj.get("response") or ""
+                        if not content and "choices" in result_obj:
+                            content = result_obj["choices"][0].get("message", {}).get("content", "")
+                    elif isinstance(result_obj, str):
+                        content = result_obj
+                    else:
+                        content = str(data)
+                    content = content.strip()
+                    LLMTracer.record_trace("Cloudflare Workers AI", mod, latency, trace_prompt, content, "SUCCESS", symbol)
+                    return {"content": content, "provider_name": "Cloudflare Workers AI"}
+                retry_after = res.headers.get("retry-after") or 5.0
+                err_msg = f"HTTP {res.status_code}: {res.text[:140]}"
+                LLMTracer.record_trace("Cloudflare Workers AI", mod, latency, trace_prompt, "", "ERROR", symbol, err_msg)
+                return {"error": err_msg, "retry_after": retry_after}
+
+            elif provider == "ollama":
+                url = ollama_url.rstrip("/")
+                mod = model or "qwen3.5:4b"
+                msg_list = cls._build_openai_messages(system_prompt, prompt, messages)
+                payload = {
+                    "model": mod,
+                    "messages": msg_list,
+                    "think": True,
+                    "stream": False,
+                    "options": {"temperature": temperature, "num_predict": max(1500, max_tokens * 3)}
+                }
+                res = requests.post(f"{url}/api/chat", json=payload, timeout=90)
+                latency = int((time.time() - start_t) * 1000)
+                if res.status_code == 200:
+                    data = res.json()
+                    msg_obj = data.get("message", {})
+                    content = (msg_obj.get("content") or "").strip()
+                    thinking = (msg_obj.get("thinking") or "").strip()
+                    if not content and thinking:
+                        json_match = re.search(r"(\{[\s\S]*\"action\"[\s\S]*\})", thinking)
+                        if json_match:
+                            content = json_match.group(1).strip()
+                        else:
+                            content = thinking
                     LLMTracer.record_trace("Ollama Local", mod, latency, trace_prompt, content, "SUCCESS", symbol)
-                    return {"content": content, "provider_name": "Ollama Local"}
-                err_msg = f"Ollama HTTP {res.status_code}"
+                    return {
+                        "content": content,
+                        "provider_name": "Ollama Local",
+                        "thinking": thinking
+                    }
+                err_msg = f"Ollama HTTP {res.status_code}: {res.text[:140]}"
                 LLMTracer.record_trace("Ollama Local", mod, latency, trace_prompt, "", "ERROR", symbol, err_msg)
                 return {"error": err_msg}
 

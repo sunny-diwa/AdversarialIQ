@@ -74,7 +74,7 @@ class HistoricalMarketStore:
                     for item in eco.get(group, []):
                         dsym = item.get("symbol", "").strip().upper()
                         # Strictly accept only real US equity tickers (1-5 uppercase letters)
-                        if dsym and dsym.isalpha() and 1 <= len(dsym) <= 5 and dsym != "CRWV" and not dsym.endswith(".KS") and not dsym.endswith(".TW"):
+                        if dsym and dsym.isalpha() and 1 <= len(dsym) <= 5 and dsym not in ("CRWV", "FED", "LONZA") and not dsym.endswith(".KS") and not dsym.endswith(".TW"):
                             deps.add(dsym)
         return sorted(list(deps))
 
@@ -161,27 +161,28 @@ class HistoricalMarketStore:
         except Exception as e:
             logger.warning(f"Failed daily history fetch for {sym}: {e}")
 
-    def _load_or_fetch_intraday(self, sym: str, force_refresh: bool = False):
+    def _load_or_fetch_intraday(self, sym: str, force_refresh: bool = False, required_date: Optional[date] = None):
         """
         Fetches and caches 5-minute OHLCV bars with premarket (prepost=True).
-        yfinance supports up to 60 days of 5m data, so period='1mo' is safe.
+        yfinance supports up to 60 days of 5m data, so period='60d' is used to cover up to 2 months.
         5m bars drive all intraday technical indicators (RSI-14, MACD, ATR-14, VWAP, BB, Stoch).
         """
         fpath = self.cache_dir / "intraday" / f"{sym}_5m.csv"
-        # Also migrate any old 30m cache: if 5m file doesn't exist but 30m does, skip 30m (don't load it)
+        # If cache exists and not force_refresh, check if it covers required_date
         if fpath.exists() and not force_refresh:
             try:
                 df = pd.read_csv(fpath, index_col=0)
                 if not df.empty:
                     # Parse mixed DST offsets cleanly via UTC then convert to NY_TZ
                     df.index = pd.to_datetime(df.index, utc=True).tz_convert(NY_TZ)
-                    self.intraday_dfs[sym] = df.sort_index()
-                    return
+                    if required_date is None or (df.index.min().date() <= required_date <= df.index.max().date()):
+                        self.intraday_dfs[sym] = df.sort_index()
+                        return
             except Exception:
                 pass
 
         try:
-            df = yf.Ticker(sym).history(period="1mo", interval="5m", prepost=True)
+            df = yf.Ticker(sym).history(period="60d", interval="5m", prepost=True)
             if df is not None and not df.empty:
                 if df.index.tz is None:
                     df.index = pd.to_datetime(df.index).tz_localize(NY_TZ)
@@ -413,13 +414,15 @@ class HistoricalMarketStore:
             return pd.DataFrame()
         return df[(df.index >= start_dt) & (df.index < end_dt)]
 
-    def ensure_symbol_loaded(self, sym: str):
+    def ensure_symbol_loaded(self, sym: str, required_date: Optional[date] = None):
         """Ensures daily, 5m intraday, news, and fundamentals are loaded in memory for `sym`."""
         sym = sym.strip().upper()
+        if sym in ("FED", "LONZA", "CRWV") or sym.endswith(".KS") or sym.endswith(".TW") or not sym.isalpha():
+            return
         if sym not in self.daily_dfs:
             self._load_or_fetch_daily(sym)
-        if sym not in self.intraday_dfs:
-            self._load_or_fetch_intraday(sym)
+        if sym not in self.intraday_dfs or (required_date and (self.intraday_dfs[sym].empty or self.intraday_dfs[sym].index.min().date() > required_date or self.intraday_dfs[sym].index.max().date() < required_date)):
+            self._load_or_fetch_intraday(sym, required_date=required_date)
         if sym not in self.news_by_sym:
             fpath = self.cache_dir / "news" / f"{sym}.json"
             if fpath.exists():
@@ -443,23 +446,65 @@ class HistoricalMarketStore:
         cur_day = as_of_dt.date()
         today_str = cur_day.strftime("%Y-%m-%d")
         daily_files = list((self.cache_dir / "daily").glob("*.csv"))
-        candidates: List[Dict[str, Any]] = []
 
+        # Step 1: Scan entire S&P 500 catalog using daily bars to identify top daily momentum candidates
+        daily_screen: List[Tuple[float, str, float, float, float]] = []
         for df_path in daily_files:
             sym = df_path.stem.upper()
-            if sym == "SPY" or not sym.isalpha() or len(sym) > 5:
+            if sym == "SPY" or not sym.isalpha() or len(sym) > 5 or sym in ("FED", "LONZA", "CRWV"):
                 continue
 
-            intra_path = self.cache_dir / "intraday" / f"{sym}_5m.csv"
-            if not intra_path.exists():
+            if sym not in self.daily_dfs:
+                self._load_or_fetch_daily(sym)
+            d_df = self.daily_dfs.get(sym)
+            if d_df is None or d_df.empty:
                 continue
 
+            date_list = list(d_df.index.date)
+            if cur_day not in date_list:
+                continue
+            idx = date_list.index(cur_day)
+            if idx == 0:
+                continue
+
+            today_bar = d_df.iloc[idx]
+            prev_bar = d_df.iloc[idx - 1]
+            prev_close = float(prev_bar["Close"])
+            open_p = float(today_bar["Open"])
+            close_p = float(today_bar["Close"])
+            high_p = float(today_bar["High"])
+            low_p = float(today_bar["Low"])
+            vol = float(today_bar["Volume"])
+
+            if prev_close <= 0 or open_p <= 0 or vol < 100_000:
+                continue
+
+            pct_chg = ((close_p - prev_close) / prev_close) * 100.0
+            range_pct = ((high_p - low_p) / open_p) * 100.0
+            abs_chg = abs(pct_chg)
+
+            # Daily preliminary momentum score
+            screen_score = abs_chg * 1.5 + range_pct * 1.0
+            daily_screen.append((screen_score, sym, pct_chg, range_pct, close_p))
+
+        daily_screen.sort(key=lambda x: x[0], reverse=True)
+        # Select top candidates (up to 40) for granular intraday evaluation
+        top_candidates = [s for _, s, _, _, _ in daily_screen[:max(35, top_n * 2)]]
+
+        # Always include our primary core symbols (NVDA, AAPL, MSFT, TSLA) in evaluation if present
+        for s in self.symbols:
+            if s not in top_candidates and s.isalpha() and len(s) <= 5:
+                top_candidates.append(s)
+
+        candidates: List[Dict[str, Any]] = []
+
+        # Step 2: Ensure 5m intraday and news are loaded for the top screened candidates
+        for sym in top_candidates:
             try:
+                self.ensure_symbol_loaded(sym, required_date=cur_day)
                 idf = self.intraday_dfs.get(sym)
                 if idf is None or idf.empty:
-                    idf = pd.read_csv(intra_path, index_col=0)
-                    idf.index = pd.to_datetime(idf.index, utc=True).tz_convert(NY_TZ)
-                    self.intraday_dfs[sym] = idf.sort_index()
+                    continue
 
                 prior = idf[idf.index <= as_of_dt]
                 if prior.empty or len(prior) < 2:
@@ -472,7 +517,7 @@ class HistoricalMarketStore:
 
                 today_bars = prior[prior.index.date == cur_day]
                 if today_bars.empty:
-                    self.ensure_symbol_loaded(sym)
+                    # Pre-market before first regular candle: use prior close from daily
                     d_df = self.daily_dfs.get(sym)
                     if d_df is not None and not d_df.empty:
                         p_daily = d_df[d_df.index.date < cur_day]
@@ -506,7 +551,6 @@ class HistoricalMarketStore:
                 news_intensity = 25.0
                 news_fpath = self.cache_dir / "news" / f"{sym}.json"
                 if sym in self.news_by_sym or news_fpath.exists():
-                    self.ensure_symbol_loaded(sym)
                     n_obj = self.get_news_as_of(sym, as_of_dt, lookback_hours=36, limit=4)
                     n_sc = float(n_obj.get("overall_sentiment", {}).get("score", 0.0))
                     has_exec = n_obj.get("overall_sentiment", {}).get("has_executive_catalyst", False)
@@ -518,7 +562,6 @@ class HistoricalMarketStore:
                     movement_score = round(0.65 * impulse + 0.35 * vol_score, 1)
 
                 movement_score = min(98.0, max(15.0, movement_score))
-
                 candidates.append({
                     "symbol": sym,
                     "movement_score": movement_score,
@@ -532,8 +575,6 @@ class HistoricalMarketStore:
 
         candidates.sort(key=lambda x: x["movement_score"], reverse=True)
         top_list = candidates[:top_n]
-        for item in top_list:
-            self.ensure_symbol_loaded(item["symbol"])
         return top_list
 
     def get_execution_fill_price(self, sym: str, decision_dt: datetime) -> Optional[float]:
